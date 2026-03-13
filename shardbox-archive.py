@@ -87,7 +87,7 @@ def main():
         cmd.extend(rel_paths)
 
         print(f"  Compressing {len(rel_paths)} paths...")
-        result = subprocess.run(cmd, capture_output=True, text=True, cwd=str(source))
+        result = subprocess.run(cmd, stderr=subprocess.PIPE, text=True, cwd=str(source))
 
         if result.returncode != 0:
             print(f"  ERROR: 7z failed:\n{result.stderr}", file=sys.stderr)
