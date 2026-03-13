@@ -1,10 +1,8 @@
 """shardbox-archive: Compress each disk's files into standalone .7z archives."""
 
 import argparse
-import shutil
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 from config import (
@@ -19,11 +17,13 @@ def main():
         prog="shardbox-archive",
         description="Compress each disk plan entry into a standalone .7z archive",
     )
-    parser.add_argument("--source", required=True, type=Path, help="Source directory")
-    parser.add_argument("--output", required=True, type=Path, help="Output directory")
+    parser.add_argument("--source", required=True, type=Path,
+                        help="Original data directory (the files to compress)")
+    parser.add_argument("--output", required=True, type=Path,
+                        help="Working directory (reads disk_plan.json + index.jsonl, writes .7z archives)")
     parser.add_argument(
         "--hard-limit", type=int, default=DEFAULT_HARD_LIMIT,
-        help=f"Maximum archive size in bytes (default: {DEFAULT_HARD_LIMIT / 1024**3:.0f} GB)",
+        help=f"Maximum archive size in bytes (default: {DEFAULT_HARD_LIMIT / 1000**3:.0f} GB)",
     )
     args = parser.parse_args()
 
@@ -61,45 +61,51 @@ def main():
 
         print(f"\n--- Disk {disk_num}: {archive_name} ({len(paths)} directories) ---")
 
-        source_paths = []
+        # Build relative paths so archives store paths relative to source root.
+        # Running 7z with cwd=source ensures "Photos/img.jpg" not "D:\takeout\Photos\img.jpg".
+        # Extracting all archives into one directory reconstructs the original tree.
+        rel_paths = []
         for p in paths:
             if p == "":
+                # Root-level loose files — add each one by name
                 for child in source.iterdir():
                     if child.is_file():
-                        source_paths.append(str(child))
+                        rel_paths.append(child.name)
             else:
                 full = source / p
                 if full.exists():
-                    source_paths.append(str(full))
+                    rel_paths.append(p)
                 else:
                     print(f"  WARNING: path does not exist: {full}", file=sys.stderr)
 
-        if not source_paths:
+        if not rel_paths:
             print(f"  WARNING: no valid paths for disk {disk_num}, skipping")
             continue
 
-        with tempfile.TemporaryDirectory() as tmpdir:
-            index_copy = Path(tmpdir) / INDEX_FILENAME
-            shutil.copy2(index_path, index_copy)
+        # Compress source files with cwd=source so paths are stored relative to source root
+        cmd = [SEVEN_ZIP_CMD, "a"] + SEVEN_ZIP_ARGS + [str(archive_path)]
+        cmd.extend(rel_paths)
 
-            cmd = [SEVEN_ZIP_CMD, "a"] + SEVEN_ZIP_ARGS + [str(archive_path)]
-            cmd.append(str(index_copy))
-            cmd.extend(source_paths)
+        print(f"  Compressing {len(rel_paths)} paths...")
+        result = subprocess.run(cmd, capture_output=True, text=True, cwd=str(source))
 
-            print(f"  Compressing {len(source_paths)} paths...")
-            result = subprocess.run(cmd, capture_output=True, text=True)
+        if result.returncode != 0:
+            print(f"  ERROR: 7z failed:\n{result.stderr}", file=sys.stderr)
+            failed.append({"disk": disk_num, "error": "7z returned non-zero"})
+            continue
 
-            if result.returncode != 0:
-                print(f"  ERROR: 7z failed:\n{result.stderr}", file=sys.stderr)
-                failed.append({"disk": disk_num, "error": "7z returned non-zero"})
-                continue
+        # Add master index at archive root — run from output dir so it's stored as "index.jsonl"
+        idx_cmd = [SEVEN_ZIP_CMD, "a", str(archive_path), INDEX_FILENAME]
+        idx_result = subprocess.run(idx_cmd, capture_output=True, text=True, cwd=str(output))
+        if idx_result.returncode != 0:
+            print(f"  WARNING: failed to add index to archive: {idx_result.stderr.strip()}", file=sys.stderr)
 
         actual_size = archive_path.stat().st_size
-        actual_gb = actual_size / 1024**3
-        est_gb = disk["estimated_bytes"] / 1024**3
+        actual_gb = actual_size / 1000**3
+        est_gb = disk["estimated_bytes"] / 1000**3
 
         if actual_size > hard_limit:
-            limit_gb = hard_limit / 1024**3
+            limit_gb = hard_limit / 1000**3
             print(f"  FAILED: {actual_gb:.2f} GB exceeds hard limit of {limit_gb:.2f} GB")
             print(f"  Estimated was {est_gb:.2f} GB")
             print(f"  Paths: {paths}")
@@ -121,7 +127,7 @@ def main():
         print(f"\nFAILED DISKS:")
         for f in failed:
             if "actual_bytes" in f:
-                print(f"  Disk {f['disk']}: {f['actual_bytes'] / 1024**3:.2f} GB — {f['error']}")
+                print(f"  Disk {f['disk']}: {f['actual_bytes'] / 1000**3:.2f} GB — {f['error']}")
             else:
                 print(f"  Disk {f['disk']}: {f['error']}")
         print("\nRun shardbox-reconcile to update estimates, then shardbox-archive again.")

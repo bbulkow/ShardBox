@@ -10,7 +10,8 @@ from pathlib import Path
 from statistics import mean
 
 from config import (
-    DEFAULT_RATIO, INDEX_FILENAME, RATIO_TABLE_FILENAME,
+    DEFAULT_RATIO, INCOMPRESSIBLE_EXTENSIONS, INDEX_FILENAME,
+    MAX_SAMPLE_SIZE, MIN_SAMPLE_SIZE, RATIO_TABLE_FILENAME,
     SEVEN_ZIP_CMD, SEVEN_ZIP_ARGS,
 )
 from models import read_index_entries, read_index_header, write_json
@@ -61,8 +62,11 @@ def main():
         prog="shardbox-estimate",
         description="Estimate compression ratios by sampling files per extension",
     )
-    parser.add_argument("--output", required=True, type=Path, help="Output directory (contains index.jsonl)")
+    parser.add_argument("--output", required=True, type=Path,
+                        help="Working directory (reads index.jsonl, writes ratio_table.json)")
     parser.add_argument("--max-samples", type=int, default=5, help="Max files to sample per extension (default: 5)")
+    parser.add_argument("--min-sample-size", type=int, default=MIN_SAMPLE_SIZE, help=f"Skip files smaller than this for sampling (default: {MIN_SAMPLE_SIZE // 1000} KB)")
+    parser.add_argument("--max-sample-size", type=int, default=MAX_SAMPLE_SIZE, help=f"Skip files larger than this for sampling (default: {MAX_SAMPLE_SIZE // 1_000_000} MB)")
     args = parser.parse_args()
 
     output: Path = args.output.resolve()
@@ -84,10 +88,23 @@ def main():
     ratio_table: dict[str, float] = {}
     total_extensions = len(by_ext)
 
+    skipped = 0
     for i, (ext, files) in enumerate(sorted(by_ext.items()), 1):
         ext_label = ext if ext else "(none)"
-        samples = _select_samples(files, args.max_samples)
-        print(f"[{i}/{total_extensions}] {ext_label}: sampling {len(samples)} of {len(files)} files")
+
+        if ext in INCOMPRESSIBLE_EXTENSIONS:
+            ratio_table[ext] = 1.0
+            skipped += 1
+            print(f"[{i}/{total_extensions}] {ext_label}: skipped (known incompressible, ratio 1.0)")
+            continue
+
+        sampleable = [f for f in files if args.min_sample_size <= f["size"] <= args.max_sample_size]
+        if not sampleable:
+            ratio_table[ext] = DEFAULT_RATIO
+            print(f"[{i}/{total_extensions}] {ext_label}: all {len(files)} files exceed {args.max_sample_size / 1e6:.0f} MB, using default ratio {DEFAULT_RATIO}")
+            continue
+        samples = _select_samples(sampleable, args.max_samples)
+        print(f"[{i}/{total_extensions}] {ext_label}: sampling {len(samples)} of {len(files)} files (max sample size {args.max_sample_size / 1e6:.0f} MB)")
 
         ratios = []
         for sample in samples:
@@ -107,6 +124,9 @@ def main():
         else:
             ratio_table[ext] = DEFAULT_RATIO
             print(f"  -> using default ratio: {DEFAULT_RATIO}")
+
+    if skipped:
+        print(f"\nSkipped {skipped} known-incompressible extension(s)")
 
     ratio_table["_default"] = DEFAULT_RATIO
 

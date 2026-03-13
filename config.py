@@ -16,7 +16,31 @@ DEFAULT_HARD_LIMIT = 50 * 1000**3       # 50 GB — absolute max per archive
 DEFAULT_TARGET_SIZE = 48 * 1000**3       # 48 GB — packing target (2 GB buffer)
 
 # Estimation defaults
-DEFAULT_RATIO = 0.5  # fallback compression ratio for unknown file types
+DEFAULT_RATIO = 0.5       # fallback compression ratio for unknown file types
+MIN_SAMPLE_SIZE = 1_000   # 1 KB — files smaller than this are skipped for sampling
+MAX_SAMPLE_SIZE = 100_000_000  # 100 MB — files larger than this are skipped for sampling
+
+# Extensions that are already compressed — skip sampling, assume ratio 1.0
+# These formats use internal compression (lossy or lossless) and won't benefit
+# from LZMA2. Add or remove entries as needed.
+INCOMPRESSIBLE_EXTENSIONS = {
+    # Video
+    ".mp4", ".m4v", ".mkv", ".avi", ".mov", ".wmv", ".webm", ".flv", ".ts", ".vob", ".3gp", ".cr2",
+    # Audio
+    ".mp3", ".m4a", ".m4b", ".aac", ".ogg", ".opus", ".wma", ".flac", ".alac",
+    # Images (lossy)
+    ".jpg", ".jpeg", ".png", ".gif", ".webp", ".heic", ".heif", ".avif",
+    # Compressed archives
+    ".zip", ".gz", ".tgz", ".bz2", ".xz", ".7z", ".rar", ".zst", ".lz4", ".lzma",
+    ".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst",
+    # Other compressed formats
+    ".woff2", ".woff", ".br",
+    # Container formats (internally compressed)
+    ".jar", ".apk", ".ipa",
+    # these are less obviously compressed
+    # ".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp", ".epub",
+    ".msb", ".swf",
+}
 
 # Working file names
 INDEX_FILENAME = "index.jsonl"

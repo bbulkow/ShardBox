@@ -38,17 +38,28 @@ def build_dir_stats(index_path: Path) -> dict[str, dict[str, int]]:
 
 
 def build_subdir_stats(index_path: Path, parent_dir: str) -> dict[str, dict[str, int]]:
-    """Build stats for second-level subdirectories within a first-level directory."""
+    """Build stats for immediate children of parent_dir.
+
+    Files directly in parent_dir are grouped under parent_dir itself.
+    Subdirectories get their own key: "parent_dir/child".
+    """
     subdir_stats: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
+    prefix_parts = parent_dir.split("/") if parent_dir else []
+    depth = len(prefix_parts)
 
     for entry in read_index_entries(index_path):
         parts = entry.path.split("/")
-        if len(parts) < 2 or parts[0] != parent_dir:
+        # Must be under parent_dir
+        if parts[:depth] != prefix_parts:
             continue
-        if len(parts) == 2:
+        if len(parts) <= depth:
+            continue
+        if len(parts) == depth + 1:
+            # File directly in parent_dir — group under parent_dir
             sub_key = parent_dir
         else:
-            sub_key = f"{parts[0]}/{parts[1]}"
+            # File in a subdirectory — group by next level
+            sub_key = "/".join(parts[:depth + 1])
         subdir_stats[sub_key][entry.ext] += entry.size
 
     return dict(subdir_stats)
@@ -75,31 +86,87 @@ def first_fit_decreasing(items: list[tuple[str, int]], bin_capacity: int) -> lis
     return bins
 
 
+def _list_files_in_dir(index_path: Path, dir_path: str) -> list[tuple[str, int, str]]:
+    """List individual files directly in dir_path. Returns [(file_path, size, ext), ...]."""
+    prefix_parts = dir_path.split("/") if dir_path else []
+    depth = len(prefix_parts)
+    files = []
+
+    for entry in read_index_entries(index_path):
+        parts = entry.path.split("/")
+        if parts[:depth] != prefix_parts:
+            continue
+        if len(parts) == depth + 1:
+            # File directly in this directory
+            files.append((entry.path, entry.size, entry.ext))
+
+    return files
+
+
+def _split_by_files(
+    index_path: Path, dir_path: str, est: int,
+    ratio_table: dict, target_size: int,
+    items: list[tuple[str, int]],
+):
+    """Split a flat directory by individual files."""
+    files = _list_files_in_dir(index_path, dir_path)
+    default = ratio_table.get("_default", DEFAULT_RATIO)
+
+    file_items = []
+    for fpath, size, ext in files:
+        ratio = ratio_table.get(ext, default)
+        file_items.append((fpath, int(size * ratio)))
+
+    if not file_items:
+        # Shouldn't happen, but just in case
+        items.append((dir_path, est))
+        return
+
+    print(
+        f"  Splitting {dir_path or '(root)'} ({est / 1000**3:.1f} GB) "
+        f"by {len(file_items)} individual files",
+    )
+    items.extend(file_items)
+
+
+def _split_recursive(
+    index_path: Path, dir_path: str, est: int,
+    ratio_table: dict, target_size: int,
+    items: list[tuple[str, int]],
+):
+    """Recursively split a directory until all pieces fit within target_size."""
+    subdir_stats = build_subdir_stats(index_path, dir_path)
+
+    if len(subdir_stats) <= 1:
+        # Can't split by subdirectories — try splitting by individual files
+        _split_by_files(index_path, dir_path, est, ratio_table, target_size, items)
+        return
+
+    print(
+        f"  Splitting {dir_path or '(root)'} ({est / 1000**3:.1f} GB) "
+        f"into {len(subdir_stats)} subdirectories",
+    )
+
+    for sub_path, ext_bytes in subdir_stats.items():
+        sub_est = estimate_compressed_size(ext_bytes, ratio_table)
+        if sub_est > target_size:
+            _split_recursive(index_path, sub_path, sub_est, ratio_table, target_size, items)
+        else:
+            items.append((sub_path, sub_est))
+
+
 def pack(index_path: Path, ratio_table: dict, target_size: int) -> list[dict]:
     """Produce a disk plan. Returns list of DiskPlan dicts."""
     dir_stats = build_dir_stats(index_path)
 
     items: list[tuple[str, int]] = []
-    oversized: list[str] = []
 
     for dir_path, ext_bytes in dir_stats.items():
         est = estimate_compressed_size(ext_bytes, ratio_table)
         if est > target_size:
-            oversized.append(dir_path)
+            _split_recursive(index_path, dir_path, est, ratio_table, target_size, items)
         else:
             items.append((dir_path, est))
-
-    for parent in oversized:
-        subdir_stats = build_subdir_stats(index_path, parent)
-        for sub_path, ext_bytes in subdir_stats.items():
-            est = estimate_compressed_size(ext_bytes, ratio_table)
-            if est > target_size:
-                print(
-                    f"WARNING: subdirectory {sub_path} estimated at {est / 1024**3:.1f} GB "
-                    f"exceeds target {target_size / 1024**3:.1f} GB — it will get its own disk",
-                    file=sys.stderr,
-                )
-            items.append((sub_path, est))
 
     bins = first_fit_decreasing(items, target_size)
 
@@ -121,10 +188,11 @@ def main():
         prog="shardbox-pack",
         description="Bin-pack source directories into disk-sized bins",
     )
-    parser.add_argument("--output", required=True, type=Path, help="Output directory")
+    parser.add_argument("--output", required=True, type=Path,
+                        help="Working directory (reads index.jsonl + ratio_table.json, writes disk_plan.json)")
     parser.add_argument(
         "--target-size", type=int, default=DEFAULT_TARGET_SIZE,
-        help=f"Target compressed size per disk in bytes (default: {DEFAULT_TARGET_SIZE / 1024**3:.0f} GB)",
+        help=f"Target compressed size per disk in bytes (default: {DEFAULT_TARGET_SIZE / 1000**3:.0f} GB)",
     )
     args = parser.parse_args()
 
@@ -149,12 +217,12 @@ def main():
     print(f"{'Disk':>6} {'Dirs':>6} {'Est. Size':>12}")
     print("-" * 28)
     for disk in plan:
-        est_gb = disk["estimated_bytes"] / 1024**3
+        est_gb = disk["estimated_bytes"] / 1000**3
         print(f"{disk['disk_number']:>6} {len(disk['paths']):>6} {est_gb:>11.2f} GB")
 
     total_est = sum(d["estimated_bytes"] for d in plan)
     print("-" * 28)
-    print(f"{'Total':<6} {'':>6} {total_est / 1024**3:>11.2f} GB")
+    print(f"{'Total':<6} {'':>6} {total_est / 1000**3:>11.2f} GB")
     print(f"\nWrote {plan_path}")
 
 

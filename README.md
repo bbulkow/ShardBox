@@ -59,6 +59,18 @@ FFD is guaranteed to use no more than (11/9)OPT + 6/9 bins, where OPT is the the
 
 The buffer absorbs most estimation error. For archives that still exceed the limit, the reconcile step feeds actual compression data back into the estimates, making the second pass more accurate.
 
+## A Note on Gigabytes
+
+ShardBox uses **decimal (SI) gigabytes** throughout: 1 GB = 1,000,000,000 bytes.
+
+This is the correct unit for storage media. A "50 GB" Blu-ray disc holds 50,000,000,000 bytes. Drive manufacturers, media manufacturers, and the SI system all agree: kilo = 1,000, mega = 1,000,000, giga = 1,000,000,000.
+
+The **binary** units — where 1 GiB = 1,073,741,824 bytes (1024³) — are what operating systems and programming languages traditionally report as "GB". This is wrong, but entrenched. The IEC introduced unambiguous names in 1998: KiB, MiB, GiB, TiB. Most software still ignores them.
+
+The practical difference is ~7% at the gigabyte scale. A 50 GB disc holds 50.00 GB but only 46.57 GiB. If you size your archives using 1024³ "gigabytes", you'll think you have 3.4 GB of headroom that doesn't exist. ShardBox avoids this by using SI units everywhere: config constants, size calculations, display output, and the 2 GB packing buffer.
+
+When in doubt: if it's a file size reported by your OS or a programming API, it's probably binary bytes displayed with a decimal label. If it's printed on a box or a disc, it's decimal. ShardBox targets the disc, so it uses decimal.
+
 ## Index Format
 
 `index.jsonl` — [JSON Lines](https://jsonlines.org/), one object per line. Header line with totals, then one line per file with `path`, `size`, `ext`.

@@ -23,15 +23,18 @@ def _get_original_sizes_by_ext(index_path: Path, dir_paths: list[str]) -> dict[s
     dir_set = set(dir_paths)
 
     for entry in read_index_entries(index_path):
+        # Check if this file falls under any of the plan's directory paths.
+        # A file "A/B/C/D/file.txt" matches plan path "A/B/C/D", "A/B/C", "A/B", "A", or "".
         parts = entry.path.split("/")
-        if len(parts) == 1:
-            dir_key = ""
+        matched = False
+        if "" in dir_set and len(parts) == 1:
+            matched = True
         else:
-            dir_key = parts[0]
-
-        second_level_key = f"{parts[0]}/{parts[1]}" if len(parts) >= 3 else None
-
-        if dir_key in dir_set or (second_level_key and second_level_key in dir_set):
+            for depth in range(1, len(parts)):
+                if "/".join(parts[:depth]) in dir_set:
+                    matched = True
+                    break
+        if matched:
             by_ext[entry.ext] += entry.size
 
     return dict(by_ext)
@@ -42,10 +45,11 @@ def main():
         prog="shardbox-reconcile",
         description="Update compression ratios from actual archive sizes and re-plan",
     )
-    parser.add_argument("--output", required=True, type=Path, help="Output directory")
+    parser.add_argument("--output", required=True, type=Path,
+                        help="Working directory (reads .7z archives + plan, updates ratio_table.json + disk_plan.json)")
     parser.add_argument(
         "--target-size", type=int, default=DEFAULT_TARGET_SIZE,
-        help=f"Target compressed size per disk in bytes (default: {DEFAULT_TARGET_SIZE / 1024**3:.0f} GB)",
+        help=f"Target compressed size per disk in bytes (default: {DEFAULT_TARGET_SIZE / 1000**3:.0f} GB)",
     )
     args = parser.parse_args()
 
@@ -77,7 +81,7 @@ def main():
             continue
 
         actual_size = archive_path.stat().st_size
-        actual_gb = actual_size / 1024**3
+        actual_gb = actual_size / 1000**3
 
         orig_by_ext = _get_original_sizes_by_ext(index_path, disk["paths"])
         total_original = sum(orig_by_ext.values())
@@ -87,7 +91,7 @@ def main():
 
         analyzed_disks += 1
         overall_ratio = actual_size / total_original
-        est_gb = disk["estimated_bytes"] / 1024**3
+        est_gb = disk["estimated_bytes"] / 1000**3
 
         print(f"  Disk {disk_num}: actual {actual_gb:.2f} GB, estimated {est_gb:.2f} GB, "
               f"overall ratio {overall_ratio:.4f}")
@@ -133,12 +137,12 @@ def main():
     print(f"{'Disk':>6} {'Dirs':>6} {'Est. Size':>12}")
     print("-" * 28)
     for disk in new_plan:
-        est_gb = disk["estimated_bytes"] / 1024**3
+        est_gb = disk["estimated_bytes"] / 1000**3
         print(f"{disk['disk_number']:>6} {len(disk['paths']):>6} {est_gb:>11.2f} GB")
 
     total_est = sum(d["estimated_bytes"] for d in new_plan)
     print("-" * 28)
-    print(f"{'Total':<6} {'':>6} {total_est / 1024**3:>11.2f} GB")
+    print(f"{'Total':<6} {'':>6} {total_est / 1000**3:>11.2f} GB")
     print(f"\nWrote updated {plan_path}")
     print(f"\nRun shardbox-archive to compress with the new plan.")
 
