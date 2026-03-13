@@ -2,18 +2,17 @@
 
 ## Prerequisites
 
-```
-uv sync
-```
+- Python 3.12+
+- `7z` on your PATH
 
-Ensure `7z` is on your PATH.
+All commands below assume you're running from the project root (`D:\dev\ShardBox`).
 
 ## Step 1: Scan
 
 Build the master index of your source directory.
 
 ```
-uv run shardbox-scan --source D:\takeout --output D:\shardbox-out
+python shardbox-scan.py --source D:\takeout --output D:\shardbox-out
 ```
 
 Produces:
@@ -25,7 +24,7 @@ Produces:
 Sample files and measure compression ratios.
 
 ```
-uv run shardbox-estimate --output D:\shardbox-out
+python shardbox-estimate.py --output D:\shardbox-out
 ```
 
 Produces:
@@ -38,7 +37,7 @@ This step compresses sample files and can take a while depending on how many dis
 Assign directories to disks.
 
 ```
-uv run shardbox-pack --output D:\shardbox-out
+python shardbox-pack.py --output D:\shardbox-out
 ```
 
 Produces:
@@ -51,7 +50,7 @@ Default target is 48 GB per disk (2 GB buffer under the 50 GB hard limit). Overr
 Compress everything.
 
 ```
-uv run shardbox-archive --source D:\takeout --output D:\shardbox-out
+python shardbox-archive.py --source D:\takeout --output D:\shardbox-out
 ```
 
 This deletes any existing `.7z` files in the output directory and creates `disk_0001.7z`, `disk_0002.7z`, etc.
@@ -65,7 +64,7 @@ Override the hard limit with `--hard-limit <bytes>`.
 Update estimates using the actual compressed sizes and re-plan.
 
 ```
-uv run shardbox-reconcile --output D:\shardbox-out
+python shardbox-reconcile.py --output D:\shardbox-out
 ```
 
 This updates `ratio_table.json` and `disk_plan.json` but does not compress anything. Then re-run Step 4.
@@ -73,14 +72,14 @@ This updates `ratio_table.json` and `disk_plan.json` but does not compress anyth
 ## Quick Reference
 
 ```
-uv run shardbox-scan      --source D:\takeout --output D:\shardbox-out
-uv run shardbox-estimate  --output D:\shardbox-out
-uv run shardbox-pack      --output D:\shardbox-out
-uv run shardbox-archive   --source D:\takeout --output D:\shardbox-out
+python shardbox-scan.py      --source D:\takeout --output D:\shardbox-out
+python shardbox-estimate.py  --output D:\shardbox-out
+python shardbox-pack.py      --output D:\shardbox-out
+python shardbox-archive.py   --source D:\takeout --output D:\shardbox-out
 
 # If over-limit:
-uv run shardbox-reconcile --output D:\shardbox-out
-uv run shardbox-archive   --source D:\takeout --output D:\shardbox-out
+python shardbox-reconcile.py --output D:\shardbox-out
+python shardbox-archive.py   --source D:\takeout --output D:\shardbox-out
 ```
 
 ## Google Takeout Prep

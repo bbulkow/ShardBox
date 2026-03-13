@@ -2,7 +2,12 @@
   "permissions": {
     "allow": [
       "Bash(uv sync:*)",
-      "Bash(uv run:*)"
+      "Bash(uv run:*)",
+      "Bash(python shardbox-scan.py --help)",
+      "Bash(python shardbox-estimate.py --help)",
+      "Bash(python shardbox-pack.py --help)",
+      "Bash(python shardbox-archive.py --help)",
+      "Bash(python shardbox-reconcile.py --help)"
     ]
   }
 }

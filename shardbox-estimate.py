@@ -9,11 +9,11 @@ from collections import defaultdict
 from pathlib import Path
 from statistics import mean
 
-from shardbox.config import (
+from config import (
     DEFAULT_RATIO, INDEX_FILENAME, RATIO_TABLE_FILENAME,
     SEVEN_ZIP_CMD, SEVEN_ZIP_ARGS,
 )
-from shardbox.models import read_index_entries, read_index_header, write_json
+from models import read_index_entries, read_index_header, write_json
 
 
 def _select_samples(files: list[dict], max_samples: int = 5) -> list[dict]:
@@ -22,9 +22,7 @@ def _select_samples(files: list[dict], max_samples: int = 5) -> list[dict]:
         return files
     files_sorted = sorted(files, key=lambda f: f["size"])
     n = len(files_sorted)
-    # Pick: smallest, 25th percentile, median, 75th percentile, largest
     indices = [0, n // 4, n // 2, 3 * n // 4, n - 1]
-    # Deduplicate indices while preserving order
     seen = set()
     unique = []
     for i in indices:
@@ -77,7 +75,6 @@ def main():
     header = read_index_header(index_path)
     source = Path(header.source)
 
-    # Group files by extension
     by_ext: dict[str, list[dict]] = defaultdict(list)
     for entry in read_index_entries(index_path):
         by_ext[entry.ext].append({"path": entry.path, "size": entry.size})
@@ -113,11 +110,9 @@ def main():
 
     ratio_table["_default"] = DEFAULT_RATIO
 
-    # Write ratio table
     ratio_path = output / RATIO_TABLE_FILENAME
     write_json(ratio_path, ratio_table)
 
-    # Summary
     print(f"\n{'Extension':<12} {'Ratio':>8} {'Meaning':>20}")
     print("-" * 42)
     for ext, ratio in sorted(ratio_table.items()):

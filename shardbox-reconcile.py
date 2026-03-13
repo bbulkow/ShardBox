@@ -1,22 +1,20 @@
 """shardbox-reconcile: Update compression ratios from actual archive sizes and re-plan."""
 
 import argparse
-import subprocess
 import sys
 from collections import defaultdict
 from pathlib import Path
 
-from shardbox.config import (
+from config import (
     DEFAULT_RATIO, DEFAULT_TARGET_SIZE, DISK_PLAN_FILENAME,
-    INDEX_FILENAME, RATIO_TABLE_FILENAME, SEVEN_ZIP_CMD,
+    INDEX_FILENAME, RATIO_TABLE_FILENAME,
 )
-from shardbox.models import read_index_entries, read_json, write_json
-from shardbox.pack import pack
+from models import read_index_entries, read_json, write_json
 
-
-def _get_archive_size(archive_path: Path) -> int:
-    """Get the size of a .7z archive."""
-    return archive_path.stat().st_size
+# Import pack() from the pack script
+from importlib import import_module
+_pack_mod = import_module("shardbox-pack")
+pack = _pack_mod.pack
 
 
 def _get_original_sizes_by_ext(index_path: Path, dir_paths: list[str]) -> dict[str, int]:
@@ -31,7 +29,6 @@ def _get_original_sizes_by_ext(index_path: Path, dir_paths: list[str]) -> dict[s
         else:
             dir_key = parts[0]
 
-        # Check both first-level and second-level dir keys
         second_level_key = f"{parts[0]}/{parts[1]}" if len(parts) >= 3 else None
 
         if dir_key in dir_set or (second_level_key and second_level_key in dir_set):
@@ -65,11 +62,8 @@ def main():
     old_ratio_table = read_json(ratio_path)
     plan = read_json(plan_path)
 
-    # Collect actual compressed sizes from existing archives
-    # and the original sizes by extension for each disk
     print("Analyzing completed archives...\n")
 
-    # Aggregate: for each extension, total original bytes and total "share" of compressed bytes
     ext_original_total: dict[str, int] = defaultdict(int)
     ext_compressed_share: dict[str, float] = defaultdict(float)
     analyzed_disks = 0
@@ -82,10 +76,9 @@ def main():
             print(f"  Disk {disk_num}: archive not found, skipping")
             continue
 
-        actual_size = _get_archive_size(archive_path)
+        actual_size = archive_path.stat().st_size
         actual_gb = actual_size / 1024**3
 
-        # Get original sizes by extension for this disk's paths
         orig_by_ext = _get_original_sizes_by_ext(index_path, disk["paths"])
         total_original = sum(orig_by_ext.values())
 
@@ -99,11 +92,8 @@ def main():
         print(f"  Disk {disk_num}: actual {actual_gb:.2f} GB, estimated {est_gb:.2f} GB, "
               f"overall ratio {overall_ratio:.4f}")
 
-        # Distribute compressed bytes proportionally by extension's share of original
-        # This gives us a per-extension estimate of compressed contribution
         for ext, orig_bytes in orig_by_ext.items():
             ext_original_total[ext] += orig_bytes
-            # Proportional share of compressed output
             share = (orig_bytes / total_original) * actual_size
             ext_compressed_share[ext] += share
 
@@ -111,7 +101,6 @@ def main():
         print("\nNo completed archives found. Nothing to reconcile.")
         sys.exit(1)
 
-    # Compute updated ratios
     new_ratio_table: dict[str, float] = {}
     print(f"\nUpdated compression ratios ({analyzed_disks} archives analyzed):\n")
     print(f"{'Extension':<12} {'Old Ratio':>10} {'New Ratio':>10} {'Change':>10}")
@@ -133,16 +122,13 @@ def main():
 
     new_ratio_table["_default"] = DEFAULT_RATIO
 
-    # Write updated ratio table
     write_json(ratio_path, new_ratio_table)
     print(f"\nWrote updated {ratio_path}")
 
-    # Re-run packing with new ratios
     print(f"\nRe-running bin packing with updated ratios...")
     new_plan = pack(index_path, new_ratio_table, args.target_size)
     write_json(plan_path, new_plan)
 
-    # Print new plan summary
     print(f"\nNew disk plan: {len(new_plan)} disks (was {len(plan)})\n")
     print(f"{'Disk':>6} {'Dirs':>6} {'Est. Size':>12}")
     print("-" * 28)

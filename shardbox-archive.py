@@ -7,11 +7,11 @@ import sys
 import tempfile
 from pathlib import Path
 
-from shardbox.config import (
+from config import (
     DEFAULT_HARD_LIMIT, DISK_PLAN_FILENAME, INDEX_FILENAME,
     SEVEN_ZIP_CMD, SEVEN_ZIP_ARGS,
 )
-from shardbox.models import read_json
+from models import read_json
 
 
 def main():
@@ -61,11 +61,9 @@ def main():
 
         print(f"\n--- Disk {disk_num}: {archive_name} ({len(paths)} directories) ---")
 
-        # Build the list of source paths to include
         source_paths = []
         for p in paths:
             if p == "":
-                # Root-level files: add individual files (not subdirectories)
                 for child in source.iterdir():
                     if child.is_file():
                         source_paths.append(str(child))
@@ -80,12 +78,10 @@ def main():
             print(f"  WARNING: no valid paths for disk {disk_num}, skipping")
             continue
 
-        # Create a temp directory with the index file to include in the archive
         with tempfile.TemporaryDirectory() as tmpdir:
             index_copy = Path(tmpdir) / INDEX_FILENAME
             shutil.copy2(index_path, index_copy)
 
-            # Build 7z command
             cmd = [SEVEN_ZIP_CMD, "a"] + SEVEN_ZIP_ARGS + [str(archive_path)]
             cmd.append(str(index_copy))
             cmd.extend(source_paths)
@@ -98,7 +94,6 @@ def main():
                 failed.append({"disk": disk_num, "error": "7z returned non-zero"})
                 continue
 
-        # Check size
         actual_size = archive_path.stat().st_size
         actual_gb = actual_size / 1024**3
         est_gb = disk["estimated_bytes"] / 1024**3
@@ -119,7 +114,6 @@ def main():
             print(f"  OK: {actual_gb:.2f} GB (estimated {est_gb:.2f} GB)")
             succeeded.append({"disk": disk_num, "actual_bytes": actual_size})
 
-    # Summary
     print(f"\n{'=' * 50}")
     print(f"Completed: {len(succeeded)} disks OK, {len(failed)} failed")
 

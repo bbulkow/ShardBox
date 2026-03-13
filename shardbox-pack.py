@@ -5,11 +5,11 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
-from shardbox.config import (
+from config import (
     DEFAULT_RATIO, DEFAULT_TARGET_SIZE,
     INDEX_FILENAME, RATIO_TABLE_FILENAME, DISK_PLAN_FILENAME,
 )
-from shardbox.models import read_index_entries, read_json, write_json
+from models import read_index_entries, read_json, write_json
 
 
 def estimate_compressed_size(total_bytes_by_ext: dict[str, int], ratio_table: dict) -> int:
@@ -24,14 +24,11 @@ def estimate_compressed_size(total_bytes_by_ext: dict[str, int], ratio_table: di
 
 def build_dir_stats(index_path: Path) -> dict[str, dict[str, int]]:
     """Build per-directory stats: {dir_path: {ext: total_bytes}}."""
-    # We gather stats at first-level directory granularity.
-    # Files at the root (no directory) go under "".
     dir_stats: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
 
     for entry in read_index_entries(index_path):
         parts = entry.path.split("/")
         if len(parts) == 1:
-            # File at source root
             dir_key = ""
         else:
             dir_key = parts[0]
@@ -49,7 +46,6 @@ def build_subdir_stats(index_path: Path, parent_dir: str) -> dict[str, dict[str,
         if len(parts) < 2 or parts[0] != parent_dir:
             continue
         if len(parts) == 2:
-            # File directly in the first-level dir
             sub_key = parent_dir
         else:
             sub_key = f"{parts[0]}/{parts[1]}"
@@ -82,9 +78,7 @@ def first_fit_decreasing(items: list[tuple[str, int]], bin_capacity: int) -> lis
 def pack(index_path: Path, ratio_table: dict, target_size: int) -> list[dict]:
     """Produce a disk plan. Returns list of DiskPlan dicts."""
     dir_stats = build_dir_stats(index_path)
-    ratio_default = ratio_table.get("_default", DEFAULT_RATIO)
 
-    # Compute estimated compressed size per first-level directory
     items: list[tuple[str, int]] = []
     oversized: list[str] = []
 
@@ -95,7 +89,6 @@ def pack(index_path: Path, ratio_table: dict, target_size: int) -> list[dict]:
         else:
             items.append((dir_path, est))
 
-    # Handle oversized directories: split into second-level subdirs
     for parent in oversized:
         subdir_stats = build_subdir_stats(index_path, parent)
         for sub_path, ext_bytes in subdir_stats.items():
@@ -108,10 +101,8 @@ def pack(index_path: Path, ratio_table: dict, target_size: int) -> list[dict]:
                 )
             items.append((sub_path, est))
 
-    # Bin pack
     bins = first_fit_decreasing(items, target_size)
 
-    # Build plan
     plan = []
     for i, bin_items in enumerate(bins, 1):
         paths = [name for name, _ in bin_items]
@@ -151,11 +142,9 @@ def main():
     ratio_table = read_json(ratio_path)
     plan = pack(index_path, ratio_table, args.target_size)
 
-    # Write plan
     plan_path = output / DISK_PLAN_FILENAME
     write_json(plan_path, plan)
 
-    # Print summary
     print(f"Disk plan: {len(plan)} disks\n")
     print(f"{'Disk':>6} {'Dirs':>6} {'Est. Size':>12}")
     print("-" * 28)

@@ -6,11 +6,8 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 
-from shardbox.config import INDEX_FILENAME, TYPE_SUMMARY_FILENAME
-from shardbox.models import (
-    FileEntry, IndexHeader, TypeStats,
-    write_index, write_json,
-)
+from config import INDEX_FILENAME, TYPE_SUMMARY_FILENAME
+from models import FileEntry, IndexHeader, write_index, write_json
 
 
 def scan_source(source: Path):
@@ -25,6 +22,15 @@ def scan_source(source: Path):
             rel = p.relative_to(source).as_posix()
             ext = p.suffix.lower()
             yield FileEntry(path=rel, size=size, ext=ext)
+
+
+def _fmt_bytes(n: int) -> str:
+    """Format byte count in human-readable form."""
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if abs(n) < 1024:
+            return f"{n:.1f} {unit}" if unit != "B" else f"{n} B"
+        n /= 1024
+    return f"{n:.1f} PB"
 
 
 def main():
@@ -45,7 +51,6 @@ def main():
 
     output.mkdir(parents=True, exist_ok=True)
 
-    # First pass: collect all entries and type stats
     entries: list[FileEntry] = []
     type_stats: dict[str, dict] = defaultdict(lambda: {"count": 0, "total_bytes": 0})
     total_bytes = 0
@@ -59,7 +64,6 @@ def main():
 
     total_files = len(entries)
 
-    # Write index
     header = IndexHeader(
         source=str(source),
         scanned_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -69,11 +73,9 @@ def main():
     index_path = output / INDEX_FILENAME
     write_index(index_path, header, iter(entries))
 
-    # Write type summary
     summary_path = output / TYPE_SUMMARY_FILENAME
     write_json(summary_path, dict(sorted(type_stats.items())))
 
-    # Print summary table
     print(f"\n{'Extension':<12} {'Count':>10} {'Total Size':>15} {'Avg Size':>12}")
     print("-" * 53)
     sorted_types = sorted(type_stats.items(), key=lambda kv: kv[1]["total_bytes"], reverse=True)
@@ -86,15 +88,6 @@ def main():
     print(f"{'TOTAL':<12} {total_files:>10,} {_fmt_bytes(total_bytes):>15}")
     print(f"\nWrote {index_path}")
     print(f"Wrote {summary_path}")
-
-
-def _fmt_bytes(n: int) -> str:
-    """Format byte count in human-readable form."""
-    for unit in ("B", "KB", "MB", "GB", "TB"):
-        if abs(n) < 1024:
-            return f"{n:.1f} {unit}" if unit != "B" else f"{n} B"
-        n /= 1024
-    return f"{n:.1f} PB"
 
 
 if __name__ == "__main__":

@@ -117,12 +117,14 @@ After unpacking, point `shardbox-scan --source` at the unpacked directory and pr
 
 - Python 3.12+
 - [7-Zip](https://www.7-zip.org/) (`7z` on PATH)
-- No Python package dependencies — stdlib only
+- No Python package dependencies — stdlib only, no virtual environment needed
 
 ## Setup
 
+No installation required. Run the scripts directly:
+
 ```
-uv sync
+python shardbox-scan.py --source D:\takeout --output D:\shardbox-out
 ```
 
 See [USE.md](USE.md) for step-by-step instructions.
