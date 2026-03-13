@@ -188,17 +188,17 @@ def main():
         prog="shardbox-pack",
         description="Bin-pack source directories into disk-sized bins",
     )
-    parser.add_argument("--output", required=True, type=Path,
-                        help="Working directory (reads index.jsonl + ratio_table.json, writes disk_plan.json)")
+    parser.add_argument("--workspace", "-w", required=True, type=Path,
+                        help="Working directory for plans, indexes, and output archives")
     parser.add_argument(
         "--target-size", type=int, default=DEFAULT_TARGET_SIZE,
         help=f"Target compressed size per disk in bytes (default: {DEFAULT_TARGET_SIZE / 1000**3:.0f} GB)",
     )
     args = parser.parse_args()
 
-    output: Path = args.output.resolve()
-    index_path = output / INDEX_FILENAME
-    ratio_path = output / RATIO_TABLE_FILENAME
+    workspace: Path = args.workspace.resolve()
+    index_path = workspace / INDEX_FILENAME
+    ratio_path = workspace / RATIO_TABLE_FILENAME
 
     if not index_path.exists():
         print(f"ERROR: {index_path} not found. Run shardbox-scan first.", file=sys.stderr)
@@ -210,7 +210,7 @@ def main():
     ratio_table = read_json(ratio_path)
     plan = pack(index_path, ratio_table, args.target_size)
 
-    plan_path = output / DISK_PLAN_FILENAME
+    plan_path = workspace / DISK_PLAN_FILENAME
     write_json(plan_path, plan)
 
     print(f"Disk plan: {len(plan)} disks\n")

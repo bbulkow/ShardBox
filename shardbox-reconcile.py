@@ -45,18 +45,18 @@ def main():
         prog="shardbox-reconcile",
         description="Update compression ratios from actual archive sizes and re-plan",
     )
-    parser.add_argument("--output", required=True, type=Path,
-                        help="Working directory (reads .7z archives + plan, updates ratio_table.json + disk_plan.json)")
+    parser.add_argument("--workspace", "-w", required=True, type=Path,
+                        help="Working directory for plans, indexes, and output archives")
     parser.add_argument(
         "--target-size", type=int, default=DEFAULT_TARGET_SIZE,
         help=f"Target compressed size per disk in bytes (default: {DEFAULT_TARGET_SIZE / 1000**3:.0f} GB)",
     )
     args = parser.parse_args()
 
-    output: Path = args.output.resolve()
-    index_path = output / INDEX_FILENAME
-    ratio_path = output / RATIO_TABLE_FILENAME
-    plan_path = output / DISK_PLAN_FILENAME
+    workspace: Path = args.workspace.resolve()
+    index_path = workspace / INDEX_FILENAME
+    ratio_path = workspace / RATIO_TABLE_FILENAME
+    plan_path = workspace / DISK_PLAN_FILENAME
 
     for path, name in [(index_path, "index.jsonl"), (ratio_path, "ratio_table.json"), (plan_path, "disk_plan.json")]:
         if not path.exists():
@@ -74,7 +74,7 @@ def main():
 
     for disk in plan:
         disk_num = disk["disk_number"]
-        archive_path = output / f"disk_{disk_num:04d}.7z"
+        archive_path = workspace / f"disk_{disk_num:04d}.7z"
 
         if not archive_path.exists():
             print(f"  Disk {disk_num}: archive not found, skipping")

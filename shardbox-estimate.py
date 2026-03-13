@@ -62,15 +62,15 @@ def main():
         prog="shardbox-estimate",
         description="Estimate compression ratios by sampling files per extension",
     )
-    parser.add_argument("--output", required=True, type=Path,
-                        help="Working directory (reads index.jsonl, writes ratio_table.json)")
+    parser.add_argument("--workspace", "-w", required=True, type=Path,
+                        help="Working directory for plans, indexes, and output archives")
     parser.add_argument("--max-samples", type=int, default=5, help="Max files to sample per extension (default: 5)")
     parser.add_argument("--min-sample-size", type=int, default=MIN_SAMPLE_SIZE, help=f"Skip files smaller than this for sampling (default: {MIN_SAMPLE_SIZE // 1000} KB)")
     parser.add_argument("--max-sample-size", type=int, default=MAX_SAMPLE_SIZE, help=f"Skip files larger than this for sampling (default: {MAX_SAMPLE_SIZE // 1_000_000} MB)")
     args = parser.parse_args()
 
-    output: Path = args.output.resolve()
-    index_path = output / INDEX_FILENAME
+    workspace: Path = args.workspace.resolve()
+    index_path = workspace / INDEX_FILENAME
 
     if not index_path.exists():
         print(f"ERROR: {index_path} not found. Run shardbox-scan first.", file=sys.stderr)
@@ -130,7 +130,7 @@ def main():
 
     ratio_table["_default"] = DEFAULT_RATIO
 
-    ratio_path = output / RATIO_TABLE_FILENAME
+    ratio_path = workspace / RATIO_TABLE_FILENAME
     write_json(ratio_path, ratio_table)
 
     print(f"\n{'Extension':<12} {'Ratio':>8} {'Meaning':>20}")

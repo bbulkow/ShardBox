@@ -38,25 +38,27 @@ def main():
         prog="shardbox-scan",
         description="Scan a source directory and produce index.jsonl + type_summary.json",
     )
-    parser.add_argument("--source", required=True, type=Path, help="Source directory to scan")
-    parser.add_argument("--output", required=True, type=Path, help="Output directory for working files")
+    parser.add_argument("--data", "-d", required=True, type=Path,
+                        help="Source directory to be archived")
+    parser.add_argument("--workspace", "-w", required=True, type=Path,
+                        help="Working directory for plans, indexes, and output archives")
     args = parser.parse_args()
 
-    source: Path = args.source.resolve()
-    output: Path = args.output.resolve()
+    data: Path = args.data.resolve()
+    workspace: Path = args.workspace.resolve()
 
-    if not source.is_dir():
-        print(f"ERROR: source directory does not exist: {source}", file=sys.stderr)
+    if not data.is_dir():
+        print(f"ERROR: source directory does not exist: {data}", file=sys.stderr)
         sys.exit(1)
 
-    output.mkdir(parents=True, exist_ok=True)
+    workspace.mkdir(parents=True, exist_ok=True)
 
     entries: list[FileEntry] = []
     type_stats: dict[str, dict] = defaultdict(lambda: {"count": 0, "total_bytes": 0})
     total_bytes = 0
 
-    print(f"Scanning {source} ...")
-    for entry in scan_source(source):
+    print(f"Scanning {data} ...")
+    for entry in scan_source(data):
         entries.append(entry)
         type_stats[entry.ext]["count"] += 1
         type_stats[entry.ext]["total_bytes"] += entry.size
@@ -65,15 +67,15 @@ def main():
     total_files = len(entries)
 
     header = IndexHeader(
-        source=str(source),
+        source=str(data),
         scanned_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
         total_files=total_files,
         total_bytes=total_bytes,
     )
-    index_path = output / INDEX_FILENAME
+    index_path = workspace / INDEX_FILENAME
     write_index(index_path, header, iter(entries))
 
-    summary_path = output / TYPE_SUMMARY_FILENAME
+    summary_path = workspace / TYPE_SUMMARY_FILENAME
     write_json(summary_path, dict(sorted(type_stats.items())))
 
     print(f"\n{'Extension':<12} {'Count':>10} {'Total Size':>15} {'Avg Size':>12}")

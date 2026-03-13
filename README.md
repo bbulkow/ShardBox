@@ -118,7 +118,7 @@ ShardBox includes two PowerShell helper scripts for the common case where the so
 
 3. **`unpack-takeout.ps1`** — Extract all `.zip` files from the download directory into a single merged output directory. Google Takeout splits exports across multiple zips; this script unpacks them all into one tree, which becomes the source directory for ShardBox.
 
-After unpacking, point `shardbox-scan --source` at the unpacked directory and proceed with the normal workflow.
+After unpacking, point `shardbox-scan --data` at the unpacked directory and proceed with the normal workflow.
 
 ### Prerequisites for Takeout scripts
 
@@ -136,7 +136,7 @@ After unpacking, point `shardbox-scan --source` at the unpacked directory and pr
 No installation required. Run the scripts directly:
 
 ```
-python shardbox-scan.py --source D:\takeout --output D:\shardbox-out
+python shardbox-scan.py --data D:\takeout --workspace D:\shardbox-out
 ```
 
 See [USE.md](USE.md) for step-by-step instructions.
