@@ -7,8 +7,6 @@ import sys
 import tempfile
 from collections import defaultdict
 from pathlib import Path
-from statistics import mean
-
 from config import (
     DEFAULT_RATIO, INCOMPRESSIBLE_EXTENSIONS, INDEX_FILENAME,
     MAX_SAMPLE_SIZE, MIN_SAMPLE_SIZE, RATIO_TABLE_FILENAME,
@@ -106,7 +104,7 @@ def main():
         samples = _select_samples(sampleable, args.max_samples)
         print(f"[{i}/{total_extensions}] {ext_label}: sampling {len(samples)} of {len(files)} files (max sample size {args.max_sample_size / 1e6:.0f} MB)")
 
-        ratios = []
+        measurements = []  # (ratio, original_size)
         for sample in samples:
             full_path = source / sample["path"]
             if not full_path.exists():
@@ -114,13 +112,16 @@ def main():
                 continue
             ratio = _compress_and_measure(full_path)
             if ratio is not None:
-                ratios.append(ratio)
-                print(f"  {sample['path']}: {ratio:.3f}")
+                measurements.append((ratio, sample["size"]))
+                print(f"  {sample['path']}: {ratio:.3f} ({sample['size'] / 1000:.0f} KB)")
 
-        if ratios:
-            avg = mean(ratios)
+        if measurements:
+            # Size-weighted average: larger files contribute proportionally more
+            # because they represent more of the actual bytes to be compressed.
+            total_weight = sum(size for _, size in measurements)
+            avg = sum(r * s for r, s in measurements) / total_weight
             ratio_table[ext] = round(avg, 4)
-            print(f"  -> average ratio: {avg:.4f}")
+            print(f"  -> size-weighted ratio: {avg:.4f}")
         else:
             ratio_table[ext] = DEFAULT_RATIO
             print(f"  -> using default ratio: {DEFAULT_RATIO}")

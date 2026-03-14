@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from config import INDEX_FILENAME, TYPE_SUMMARY_FILENAME
-from models import FileEntry, IndexHeader, write_index, write_json
+from models import FileEntry, IndexHeader, fmt_bytes, write_index, write_json
 
 
 def scan_source(source: Path):
@@ -22,15 +22,6 @@ def scan_source(source: Path):
             rel = p.relative_to(source).as_posix()
             ext = p.suffix.lower()
             yield FileEntry(path=rel, size=size, ext=ext)
-
-
-def _fmt_bytes(n: int) -> str:
-    """Format byte count in human-readable form."""
-    for unit in ("B", "KB", "MB", "GB", "TB"):
-        if abs(n) < 1024:
-            return f"{n:.1f} {unit}" if unit != "B" else f"{n} B"
-        n /= 1024
-    return f"{n:.1f} PB"
 
 
 def main():
@@ -84,10 +75,10 @@ def main():
     for ext, stats in sorted_types:
         ext_label = ext if ext else "(none)"
         avg = stats["total_bytes"] // stats["count"] if stats["count"] else 0
-        print(f"{ext_label:<12} {stats['count']:>10,} {_fmt_bytes(stats['total_bytes']):>15} {_fmt_bytes(avg):>12}")
+        print(f"{ext_label:<12} {stats['count']:>10,} {fmt_bytes(stats['total_bytes']):>15} {fmt_bytes(avg):>12}")
 
     print("-" * 53)
-    print(f"{'TOTAL':<12} {total_files:>10,} {_fmt_bytes(total_bytes):>15}")
+    print(f"{'TOTAL':<12} {total_files:>10,} {fmt_bytes(total_bytes):>15}")
     print(f"\nWrote {index_path}")
     print(f"Wrote {summary_path}")
 

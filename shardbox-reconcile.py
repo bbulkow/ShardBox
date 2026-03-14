@@ -1,4 +1,4 @@
-"""shardbox-reconcile: Update compression ratios from actual archive sizes and re-plan."""
+"""shardbox-reconcile: Update compression ratios from actual archive contents and re-plan."""
 
 import argparse
 import sys
@@ -9,7 +9,7 @@ from config import (
     DEFAULT_RATIO, DEFAULT_TARGET_SIZE, DISK_PLAN_FILENAME,
     INDEX_FILENAME, RATIO_TABLE_FILENAME,
 )
-from models import read_index_entries, read_json, write_json
+from models import list_archive_contents, read_json, write_json
 
 # Import pack() from the pack script
 from importlib import import_module
@@ -17,39 +17,32 @@ _pack_mod = import_module("shardbox-pack")
 pack = _pack_mod.pack
 
 
-def _get_original_sizes_by_ext(index_path: Path, dir_paths: list[str]) -> dict[str, int]:
-    """Sum original file sizes by extension for the given directory paths."""
-    by_ext: dict[str, int] = defaultdict(int)
-    dir_set = set(dir_paths)
-
-    for entry in read_index_entries(index_path):
-        # Check if this file falls under any of the plan's directory paths.
-        # A file "A/B/C/D/file.txt" matches plan path "A/B/C/D", "A/B/C", "A/B", "A", or "".
-        parts = entry.path.split("/")
-        matched = False
-        if "" in dir_set and len(parts) == 1:
-            matched = True
-        else:
-            for depth in range(1, len(parts)):
-                if "/".join(parts[:depth]) in dir_set:
-                    matched = True
-                    break
-        if matched:
-            by_ext[entry.ext] += entry.size
-
-    return dict(by_ext)
+def _ext_from_path(path: str) -> str:
+    """Extract lowercased extension from a file path."""
+    dot = path.rfind(".")
+    if dot == -1:
+        return ""
+    # Handle paths with directory separators after the dot
+    rest = path[dot:]
+    if "/" in rest or "\\" in rest:
+        return ""
+    return rest.lower()
 
 
 def main():
     parser = argparse.ArgumentParser(
         prog="shardbox-reconcile",
-        description="Update compression ratios from actual archive sizes and re-plan",
+        description="Update compression ratios from actual archive contents and re-plan",
     )
     parser.add_argument("--workspace", "-w", required=True, type=Path,
                         help="Working directory for plans, indexes, and output archives")
     parser.add_argument(
         "--target-size", type=int, default=DEFAULT_TARGET_SIZE,
         help=f"Target compressed size per disk in bytes (default: {DEFAULT_TARGET_SIZE / 1000**3:.0f} GB)",
+    )
+    parser.add_argument(
+        "--dry-run", action="store_true",
+        help="Show what would change without writing any files",
     )
     args = parser.parse_args()
 
@@ -58,7 +51,7 @@ def main():
     ratio_path = workspace / RATIO_TABLE_FILENAME
     plan_path = workspace / DISK_PLAN_FILENAME
 
-    for path, name in [(index_path, "index.jsonl"), (ratio_path, "ratio_table.json"), (plan_path, "disk_plan.json")]:
+    for path in [index_path, ratio_path, plan_path]:
         if not path.exists():
             print(f"ERROR: {path} not found.", file=sys.stderr)
             sys.exit(1)
@@ -66,55 +59,78 @@ def main():
     old_ratio_table = read_json(ratio_path)
     plan = read_json(plan_path)
 
-    print("Analyzing completed archives...\n")
+    # Find all archives in workspace
+    archives = sorted(workspace.glob("disk_*.7z"))
+    if not archives:
+        print("No archives found in workspace. Nothing to reconcile.")
+        sys.exit(1)
 
-    ext_original_total: dict[str, int] = defaultdict(int)
-    ext_compressed_share: dict[str, float] = defaultdict(float)
-    analyzed_disks = 0
+    print(f"Found {len(archives)} archive(s). Listing contents of each (this may take a while)...\n")
 
-    for disk in plan:
-        disk_num = disk["disk_number"]
-        archive_path = workspace / f"disk_{disk_num:04d}.7z"
+    # Accumulate per-extension original and compressed bytes across ALL archives
+    ext_original: dict[str, int] = defaultdict(int)
+    ext_packed: dict[str, int] = defaultdict(int)
 
-        if not archive_path.exists():
-            print(f"  Disk {disk_num}: archive not found, skipping")
+    # Build a lookup from disk number to plan entry for estimate comparison
+    plan_by_num = {d["disk_number"]: d for d in plan}
+
+    for archive_path in archives:
+        # Extract disk number from filename
+        stem = archive_path.stem  # e.g. "disk_0003"
+        try:
+            disk_num = int(stem.split("_")[1])
+        except (IndexError, ValueError):
+            print(f"  Skipping {archive_path.name} (unexpected name format)")
             continue
 
         actual_size = archive_path.stat().st_size
         actual_gb = actual_size / 1000**3
 
-        orig_by_ext = _get_original_sizes_by_ext(index_path, disk["paths"])
-        total_original = sum(orig_by_ext.values())
+        plan_entry = plan_by_num.get(disk_num)
+        if plan_entry:
+            est_gb = plan_entry["estimated_bytes"] / 1000**3
+            delta_pct = ((actual_size - plan_entry["estimated_bytes"]) / plan_entry["estimated_bytes"] * 100
+                         if plan_entry["estimated_bytes"] > 0 else 0)
+            est_str = f"estimated {est_gb:.2f} GB ({delta_pct:+.0f}%)"
+        else:
+            est_str = "no plan entry"
 
-        if total_original == 0:
+        print(f"  Disk {disk_num}: {actual_gb:.2f} GB actual, {est_str}")
+        print(f"    Reading archive contents...")
+
+        try:
+            entries = list_archive_contents(archive_path)
+        except RuntimeError as e:
+            print(f"    WARNING: {e}", file=sys.stderr)
             continue
 
-        analyzed_disks += 1
-        overall_ratio = actual_size / total_original
-        est_gb = disk["estimated_bytes"] / 1000**3
+        # Skip the index.jsonl that we embed in each archive
+        entries = [e for e in entries if e["path"] != INDEX_FILENAME]
 
-        print(f"  Disk {disk_num}: actual {actual_gb:.2f} GB, estimated {est_gb:.2f} GB, "
-              f"overall ratio {overall_ratio:.4f}")
+        disk_original = 0
+        disk_packed = 0
+        for entry in entries:
+            ext = _ext_from_path(entry["path"])
+            ext_original[ext] += entry["size"]
+            ext_packed[ext] += entry["packed"]
+            disk_original += entry["size"]
+            disk_packed += entry["packed"]
 
-        for ext, orig_bytes in orig_by_ext.items():
-            ext_original_total[ext] += orig_bytes
-            share = (orig_bytes / total_original) * actual_size
-            ext_compressed_share[ext] += share
+        print(f"    {len(entries)} files, {disk_original / 1000**3:.2f} GB original, "
+              f"{disk_packed / 1000**3:.2f} GB packed")
 
-    if analyzed_disks == 0:
-        print("\nNo completed archives found. Nothing to reconcile.")
-        sys.exit(1)
-
+    # Compute new per-extension ratios
     new_ratio_table: dict[str, float] = {}
-    print(f"\nUpdated compression ratios ({analyzed_disks} archives analyzed):\n")
-    print(f"{'Extension':<12} {'Old Ratio':>10} {'New Ratio':>10} {'Change':>10}")
-    print("-" * 44)
+    all_exts = sorted(set(list(ext_original.keys()) + [k for k in old_ratio_table if k != "_default"]))
 
-    for ext in sorted(set(list(ext_original_total.keys()) + [k for k in old_ratio_table if k != "_default"])):
+    print(f"\n{'Extension':<12} {'Old Ratio':>10} {'New Ratio':>10} {'Change':>10} {'Original':>12} {'Packed':>12}")
+    print("-" * 70)
+
+    for ext in all_exts:
         old = old_ratio_table.get(ext, old_ratio_table.get("_default", DEFAULT_RATIO))
 
-        if ext in ext_original_total and ext_original_total[ext] > 0:
-            new = ext_compressed_share[ext] / ext_original_total[ext]
+        if ext in ext_original and ext_original[ext] > 0 and ext_packed[ext] > 0:
+            new = ext_packed[ext] / ext_original[ext]
             new = round(new, 4)
         else:
             new = old
@@ -122,9 +138,33 @@ def main():
         new_ratio_table[ext] = new
         change = new - old
         ext_label = ext if ext else "(none)"
-        print(f"{ext_label:<12} {old:>10.4f} {new:>10.4f} {change:>+10.4f}")
+        orig_mb = ext_original.get(ext, 0) / 1000**2
+        packed_mb = ext_packed.get(ext, 0) / 1000**2
+        print(f"{ext_label:<12} {old:>10.4f} {new:>10.4f} {change:>+10.4f} {orig_mb:>10.1f} MB {packed_mb:>10.1f} MB")
 
     new_ratio_table["_default"] = DEFAULT_RATIO
+
+    total_orig = sum(ext_original.values())
+    total_packed = sum(ext_packed.values())
+    if total_orig > 0:
+        overall = total_packed / total_orig
+        print(f"\nOverall compression ratio: {overall:.4f} "
+              f"({total_orig / 1000**3:.2f} GB -> {total_packed / 1000**3:.2f} GB)")
+
+    if args.dry_run:
+        print("\n--dry-run: no files written.")
+        print("\nRe-running bin packing with updated ratios (preview)...")
+        new_plan = pack(index_path, new_ratio_table, args.target_size)
+        print(f"\nNew disk plan would have {len(new_plan)} disks (currently {len(plan)})\n")
+        print(f"{'Disk':>6} {'Dirs':>6} {'Est. Size':>12}")
+        print("-" * 28)
+        for disk in new_plan:
+            est_gb = disk["estimated_bytes"] / 1000**3
+            print(f"{disk['disk_number']:>6} {len(disk['paths']):>6} {est_gb:>11.2f} GB")
+        total_est = sum(d["estimated_bytes"] for d in new_plan)
+        print("-" * 28)
+        print(f"{'Total':<6} {'':>6} {total_est / 1000**3:>11.2f} GB")
+        return
 
     write_json(ratio_path, new_ratio_table)
     print(f"\nWrote updated {ratio_path}")

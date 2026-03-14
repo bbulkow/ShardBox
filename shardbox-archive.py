@@ -3,6 +3,7 @@
 import argparse
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 from config import (
@@ -25,6 +26,10 @@ def main():
         "--hard-limit", type=int, default=DEFAULT_HARD_LIMIT,
         help=f"Maximum archive size in bytes (default: {DEFAULT_HARD_LIMIT / 1000**3:.0f} GB)",
     )
+    parser.add_argument(
+        "--resume", action="store_true",
+        help="Skip disks whose .7z archives already exist instead of erasing everything and starting fresh",
+    )
     args = parser.parse_args()
 
     data: Path = args.data.resolve()
@@ -42,16 +47,20 @@ def main():
         sys.exit(1)
 
     plan = read_json(plan_path)
+    resume: bool = args.resume
 
-    # Delete all existing .7z files in workspace (fresh run)
-    existing = list(workspace.glob("*.7z"))
-    if existing:
-        print(f"Removing {len(existing)} existing .7z file(s)...")
-        for f in existing:
-            f.unlink()
+    if resume:
+        print("Resuming: existing archives will be kept.")
+    else:
+        existing = list(workspace.glob("*.7z"))
+        if existing:
+            print(f"Removing {len(existing)} existing .7z file(s)...")
+            for f in existing:
+                f.unlink()
 
     failed = []
     succeeded = []
+    skipped = []
 
     for disk in plan:
         disk_num = disk["disk_number"]
@@ -60,6 +69,12 @@ def main():
         archive_path = workspace / archive_name
 
         print(f"\n--- Disk {disk_num}: {archive_name} ({len(paths)} directories) ---")
+
+        if resume and archive_path.exists():
+            actual_gb = archive_path.stat().st_size / 1000**3
+            print(f"  SKIPPED (already exists, {actual_gb:.2f} GB)")
+            skipped.append({"disk": disk_num, "actual_bytes": archive_path.stat().st_size})
+            continue
 
         # Build relative paths so archives store paths relative to source root.
         # Running 7z with cwd=source ensures "Photos/img.jpg" not "D:\takeout\Photos\img.jpg".
@@ -82,12 +97,21 @@ def main():
             print(f"  WARNING: no valid paths for disk {disk_num}, skipping")
             continue
 
-        # Compress with cwd=data so paths are stored relative to data root
-        cmd = [SEVEN_ZIP_CMD, "a"] + SEVEN_ZIP_ARGS + [str(archive_path)]
-        cmd.extend(rel_paths)
+        # Compress with cwd=data so paths are stored relative to data root.
+        # Use a list file (@file) to avoid Windows command-line length limits.
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".txt", delete=False, encoding="utf-8"
+        ) as lf:
+            lf.write("\n".join(rel_paths))
+            list_file = lf.name
+
+        cmd = [SEVEN_ZIP_CMD, "a"] + SEVEN_ZIP_ARGS + [str(archive_path), f"@{list_file}"]
 
         print(f"  Compressing {len(rel_paths)} paths...")
-        result = subprocess.run(cmd, stderr=subprocess.PIPE, text=True, cwd=str(data))
+        try:
+            result = subprocess.run(cmd, stderr=subprocess.PIPE, text=True, cwd=str(data))
+        finally:
+            Path(list_file).unlink(missing_ok=True)
 
         if result.returncode != 0:
             print(f"  ERROR: 7z failed:\n{result.stderr}", file=sys.stderr)
@@ -121,7 +145,8 @@ def main():
             succeeded.append({"disk": disk_num, "actual_bytes": actual_size})
 
     print(f"\n{'=' * 50}")
-    print(f"Completed: {len(succeeded)} disks OK, {len(failed)} failed")
+    skip_msg = f", {len(skipped)} skipped" if skipped else ""
+    print(f"Completed: {len(succeeded)} disks OK, {len(failed)} failed{skip_msg}")
 
     if failed:
         print(f"\nFAILED DISKS:")

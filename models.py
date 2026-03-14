@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from dataclasses import dataclass, asdict
 from pathlib import Path
 from typing import Iterator
+
+from config import SEVEN_ZIP_CMD
 
 
 @dataclass
@@ -84,7 +87,58 @@ def write_json(dest: Path, data: object) -> None:
         f.write("\n")
 
 
+def fmt_bytes(n: int) -> str:
+    """Format byte count in human-readable form."""
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if abs(n) < 1024:
+            return f"{n:.1f} {unit}" if unit != "B" else f"{n} B"
+        n /= 1024
+    return f"{n:.1f} PB"
+
+
 def read_json(src: Path) -> object:
     """Read a JSON file."""
     with open(src, "r", encoding="utf-8") as f:
         return json.load(f)
+
+
+def list_archive_contents(archive_path: Path) -> list[dict]:
+    """Run 7z l -slt on an archive and parse per-file Size and Packed Size.
+
+    Returns a list of dicts: {"path": str, "size": int, "packed": int}.
+    Directories are excluded. In solid archives (-ms=e), Packed Size is 0 for
+    most files in a block and nonzero only at block boundaries; summing per
+    extension still gives the correct total.
+    """
+    cmd = [SEVEN_ZIP_CMD, "l", "-slt", str(archive_path)]
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    if result.returncode != 0:
+        raise RuntimeError(f"7z l failed for {archive_path}: {result.stderr.strip()}")
+
+    entries = []
+    current: dict | None = None
+
+    for line in result.stdout.splitlines():
+        line = line.strip()
+        if line.startswith("Path = "):
+            if current and "size" in current:
+                entries.append(current)
+            current = {"path": line[7:], "size": 0, "packed": 0}
+        elif current is not None:
+            if line.startswith("Size = "):
+                try:
+                    current["size"] = int(line[7:])
+                except ValueError:
+                    pass
+            elif line.startswith("Packed Size = "):
+                try:
+                    current["packed"] = int(line[14:])
+                except ValueError:
+                    pass
+            elif line.startswith("Folder = +"):
+                current = None  # skip directories
+
+    if current and "size" in current:
+        entries.append(current)
+
+    return entries
