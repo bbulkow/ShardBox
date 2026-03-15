@@ -111,7 +111,7 @@ def list_archive_contents(archive_path: Path) -> list[dict]:
     extension still gives the correct total.
     """
     cmd = [SEVEN_ZIP_CMD, "l", "-slt", str(archive_path)]
-    result = subprocess.run(cmd, capture_output=True, text=True)
+    result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if result.returncode != 0:
         raise RuntimeError(f"7z l failed for {archive_path}: {result.stderr.strip()}")
 
