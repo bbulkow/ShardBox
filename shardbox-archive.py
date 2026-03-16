@@ -13,6 +13,12 @@ from config import (
 from models import read_json
 
 
+def _is_split_parent(path: str, all_plan_paths: set[str]) -> bool:
+    """True if any other plan path is a child of this directory path."""
+    prefix = path + "/"
+    return any(p.startswith(prefix) for p in all_plan_paths)
+
+
 def main():
     parser = argparse.ArgumentParser(
         prog="shardbox-archive",
@@ -48,6 +54,16 @@ def main():
 
     plan = read_json(plan_path)
     resume: bool = args.resume
+
+    # Build set of ALL paths across the entire plan so we can detect split
+    # directories.  When _split_recursive splits "Video" into subdirectories,
+    # the plan contains "Video" (loose files only) AND "Video/NN" etc.
+    # We must NOT pass the bare "Video" directory to 7z because it would
+    # recursively include subdirectories that belong on other disks.
+    all_plan_paths: set[str] = set()
+    for d in plan:
+        for p in d["paths"]:
+            all_plan_paths.add(p)
 
     if resume:
         print("Resuming: existing archives will be kept.")
@@ -88,10 +104,24 @@ def main():
                         rel_paths.append(child.name)
             else:
                 full = data / p
-                if full.exists():
-                    rel_paths.append(p)
-                else:
+                if not full.exists():
                     print(f"  WARNING: path does not exist: {full}", file=sys.stderr)
+                    continue
+                if full.is_file():
+                    rel_paths.append(p)
+                elif _is_split_parent(p, all_plan_paths):
+                    # This directory was split — only include its direct files,
+                    # NOT subdirectories (those are on other disks).
+                    direct_files = [
+                        p + "/" + child.name
+                        for child in full.iterdir()
+                        if child.is_file()
+                    ]
+                    if direct_files:
+                        print(f"  Split dir {p}: {len(direct_files)} loose files only")
+                    rel_paths.extend(direct_files)
+                else:
+                    rel_paths.append(p)
 
         if not rel_paths:
             print(f"  WARNING: no valid paths for disk {disk_num}, skipping")
@@ -140,6 +170,8 @@ def main():
                 "paths": paths,
                 "error": "over hard limit",
             })
+            print("  Stopping early — no point compressing further disks.")
+            break
         else:
             print(f"  OK: {actual_gb:.2f} GB (estimated {est_gb:.2f} GB)")
             succeeded.append({"disk": disk_num, "actual_bytes": actual_size})
