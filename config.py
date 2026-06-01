@@ -1,6 +1,7 @@
 """Shared constants and settings."""
 
 import os
+from pathlib import Path
 
 # 7-Zip executable and arguments — override via environment variables
 SEVEN_ZIP_CMD = os.environ.get("SHARDBOX_7Z_CMD", "7z")
@@ -46,4 +47,13 @@ INCOMPRESSIBLE_EXTENSIONS = {
 INDEX_FILENAME = "index.jsonl"
 TYPE_SUMMARY_FILENAME = "type_summary.json"
 RATIO_TABLE_FILENAME = "ratio_table.json"
+
+# Baseline ratio table checked into the repo (next to the scripts). It seeds new
+# workspaces — compression ratios per extension are largely project-independent,
+# so a table learned from one archive job is a good default for the next. Used
+# when a workspace has no ratio_table yet, and the target that `--save-seed`
+# accumulates refined ratios into for check-in. May not exist; that's fine.
+SEED_RATIO_TABLE = Path(__file__).resolve().parent / RATIO_TABLE_FILENAME
+# Legacy: disc assignment now lives in the index (FileEntry.disk). This name is
+# only referenced by shardbox-reindex.py to migrate older workspaces.
 DISK_PLAN_FILENAME = "disk_plan.json"

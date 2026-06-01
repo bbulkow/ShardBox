@@ -53,8 +53,10 @@ def main():
         print(f"  WARNING: index was built from {header.source}, validating against {data}")
 
     index_files: dict[str, int] = {}  # relative path -> size
+    index_disk: dict[str, int | None] = {}  # relative path -> disc number
     for entry in read_index_entries(index_path):
         index_files[entry.path] = entry.size
+        index_disk[entry.path] = entry.disk
     print(f"  {len(index_files)} files in index (header says {header.total_files})")
 
     if len(index_files) != header.total_files:
@@ -173,6 +175,31 @@ def main():
             print(f"    ... and {len(duplicates) - 20} more")
     else:
         print(f"  OK: no files duplicated across archives")
+
+    # --- 5b. Cross-check: index disc assignment vs where files actually are ---
+    print(f"\n--- Index disc assignment vs archive location ---")
+    disc_mismatches = []
+    missing_disc = 0
+    for path, disk in index_disk.items():
+        if disk is None:
+            missing_disc += 1
+            continue
+        expected = f"disk_{disk:04d}.7z"
+        actual = archive_files.get(path, [])
+        if actual != [expected]:
+            disc_mismatches.append((path, expected, actual))
+    if missing_disc:
+        print(f"  NOTE: {missing_disc} index entr(ies) have no disc assigned "
+              f"(run shardbox-pack to stamp them).")
+    if disc_mismatches:
+        errors += 1
+        print(f"  ERROR: {len(disc_mismatches)} file(s) are not in the disc the index claims:")
+        for p, exp, act in disc_mismatches[:20]:
+            print(f"    {p}: index says {exp}, found in {act or 'none'}")
+        if len(disc_mismatches) > 20:
+            print(f"    ... and {len(disc_mismatches) - 20} more")
+    elif not missing_disc:
+        print(f"  OK: every file is in exactly the disc its index lists")
 
     # Check archived sizes match source
     archive_size_mismatches = []

@@ -23,11 +23,13 @@ The core challenge: you don't know the compressed size of anything until you com
 |---------|---------|
 | `shardbox-scan` | Walk source tree, produce a master file index (`index.jsonl`) and type summary |
 | `shardbox-estimate` | Sample files per extension, measure actual compression ratios |
-| `shardbox-pack` | Bin-pack directories into disk-sized groups using estimated sizes |
-| `shardbox-archive` | Compress each group into a standalone `.7z` (fails hard if over-limit) |
-| `shardbox-reconcile` | After a failure: update ratios from actual data, re-plan (no compression) |
+| `shardbox-pack` | Bin-pack directories into disk-sized groups; stamp each file's disc number into the index |
+| `shardbox-archive` | Compress each disc's files into a standalone `.7z` (fails hard if over-limit) |
+| `shardbox-reconcile` | After a failure: update ratios from actual data, re-pack (no compression) |
 
-Each archive includes the master index so any single disk tells you where everything is across the full set.
+Plus `shardbox-validate` (three-way source/index/archive check) and `shardbox-restore` (browse the index and pull files back, one disc at a time).
+
+Each archive embeds the master index, and the index records each file's disc number — so any single disc tells you where everything is across the full set, and restoring a file means inserting just the one disc that holds it.
 
 ## Design Decisions
 
@@ -73,7 +75,9 @@ When in doubt: if it's a file size reported by your OS or a programming API, it'
 
 ## Index Format
 
-`index.jsonl` — [JSON Lines](https://jsonlines.org/), one object per line. Header line with totals, then one line per file with `path`, `size`, `ext`.
+`index.jsonl` — [JSON Lines](https://jsonlines.org/), one object per line. Header line with totals, then one line per file with `path`, `size`, `ext`, and `disk` (the disc number the file is archived on).
+
+The index is the **single source of truth for where every file lives**. It is `null` for `disk` after `scan` (before packing decides) and filled in by `pack`. A copy of the index is embedded in every archive, so any one disc — or just the index file — can locate every file across the whole set, and a selective restore knows exactly which discs it needs without scanning or a separate plan file.
 
 ## 7z Settings
 

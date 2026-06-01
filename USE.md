@@ -36,7 +36,7 @@ Produces:
 - `index.jsonl` — every file with path, size, extension
 - `type_summary.json` — bytes and count per extension
 
-## Step 2: Estimate
+## Step 2: Estimate (optional)
 
 Sample files and measure compression ratios.
 
@@ -44,12 +44,24 @@ Sample files and measure compression ratios.
 python shardbox-estimate.py --workspace D:\shardbox-out
 ```
 
-Produces:
-- `ratio_table.json` — compression ratio per extension (0.0 = perfect compression, 1.0 = no compression)
-
-Ratios are size-weighted: larger sampled files contribute proportionally more to the average, so a few large incompressible files won't be drowned out by many tiny compressible ones.
+Produces `ratio_table.json` in the workspace — compression ratio per extension (0.0 = perfect compression, 1.0 = no compression). Ratios are size-weighted: larger sampled files contribute proportionally more to the average, so a few large incompressible files won't be drowned out by many tiny compressible ones.
 
 This step compresses sample files and can take a while depending on how many distinct extensions you have.
+
+### The ratio-table seed
+
+Compression ratios are largely project-independent (a `.jpg` is incompressible no matter whose archive it's in), so ShardBox keeps a **checked-in baseline** at the repo root, `ratio_table.json`. It's used as the default when a workspace has no table of its own, which means:
+
+- **You can skip estimate entirely** — `pack` falls back to the seed, and if there's no seed either, to a built-in default ratio (it never errors on a missing table).
+- When you *do* run estimate (or reconcile), this run's measurements are **merged over the seed**: extensions you measured win, extensions the seed already knew are kept. The result lands in the workspace.
+- To grow the shared baseline, add `--save-seed` to `estimate` or `reconcile`. That accumulates the merged table back into the repo-root `ratio_table.json` so you can commit an ever-improving default for future jobs.
+
+```
+# refine ratios from this project and update the checked-in baseline:
+python shardbox-estimate.py  --workspace D:\shardbox-out --save-seed
+```
+
+> **Migrating an older workspace?** If you have archives that were packed before the index carried disc numbers (you'll have a `disk_plan.json`), run `python shardbox-reindex.py --workspace D:\shardbox-out` once. It folds the disc numbers from the plan into the index so a single disc can locate everything. Burn the updated index onto a disc, or keep it with your archives.
 
 ## Step 3: Pack
 
@@ -59,8 +71,7 @@ Assign directories to disks.
 python shardbox-pack.py --workspace D:\shardbox-out
 ```
 
-Produces:
-- `disk_plan.json` — which directories go on which disk
+This stamps a `disk` number into every entry of `index.jsonl` — the index becomes the single record of which disc each file lives on. There is no separate plan file.
 
 Default target is 48 GB per disk (2 GB buffer under the 50 GB hard limit). Override with `--target-size <bytes>`.
 
@@ -95,7 +106,7 @@ Improve compression ratios using real data from completed archives. Works in two
 python shardbox-reconcile.py --workspace D:\shardbox-out
 ```
 
-This opens every `.7z` archive in the workspace and reads per-file compressed sizes (this can take a while for large archives). It computes actual compression ratios per extension, rewrites `ratio_table.json`, and re-runs bin packing to produce an updated `disk_plan.json`. It does not compress anything.
+This opens every `.7z` archive in the workspace and reads per-file compressed sizes (this can take a while for large archives). It computes actual compression ratios per extension, rewrites the workspace `ratio_table.json`, and re-runs bin packing to re-stamp the disc numbers in `index.jsonl`. It does not compress anything. These are the most accurate ratios you can get (measured from real archives), so this is the best moment to update the shared baseline — add `--save-seed` to accumulate them into the checked-in repo-root `ratio_table.json`.
 
 To preview changes without writing files:
 
@@ -123,15 +134,17 @@ Run this after archiving to confirm nothing was lost or duplicated before deleti
 
 ## Restoring Files
 
-Browse the archived file tree and selectively restore files. Opens a graphical file browser (tkinter) where you can navigate directories, select files and folders with checkboxes, then extract them.
+Browse the archived file tree and selectively restore files. Opens a graphical file browser (tkinter) where you navigate directories and select files/folders (file-picker style: click to select, Ctrl/Cmd-click to add, Shift-click for a range, right-click for a menu), then restore them.
 
 ```
 python shardbox-restore.py --workspace D:\shardbox-out --output D:\restored
 ```
 
-The browser shows the full directory hierarchy with file counts and sizes. Click to toggle selection. After confirming, the tool determines which archives are needed, prompts for any that aren't in the workspace, extracts the files, and verifies sizes.
+You only need the **index** to browse — point `--workspace` at the folder holding `index.jsonl` (a copy is on every disc). `--output` is where files land (defaults to the current directory; you can also set it with the **Set Output…** button).
 
-If `index.jsonl` is not in the workspace, the tool extracts it from the first available archive automatically. If `disk_plan.json` is missing, it falls back to scanning all available archives (slower).
+Because the index records each file's disc number, the tool figures out exactly which discs your selection needs and asks for them **one at a time**. If an archive isn't already in the workspace, it prompts you to insert that disc and browse to it. It extracts only the files you selected straight from each disc — it never copies a whole disc — and verifies sizes. Insert only the discs it asks for; it stops once everything is restored.
+
+If `index.jsonl` isn't in the workspace, the tool extracts it from the first available archive automatically.
 
 To override the disk space check:
 

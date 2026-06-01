@@ -6,15 +6,20 @@ from collections import defaultdict
 from pathlib import Path
 
 from config import (
-    DEFAULT_RATIO, DEFAULT_TARGET_SIZE, DISK_PLAN_FILENAME,
-    INDEX_FILENAME, RATIO_TABLE_FILENAME,
+    DEFAULT_RATIO, DEFAULT_TARGET_SIZE,
+    INDEX_FILENAME, RATIO_TABLE_FILENAME, SEED_RATIO_TABLE,
 )
-from models import list_archive_contents, read_json, write_json
+from models import (
+    list_archive_contents, load_ratio_table, merge_ratio_tables,
+    read_index_entries, read_json, write_json,
+)
 
-# Import pack() from the pack script
+# Import helpers from the pack script (hyphenated module name).
 from importlib import import_module
 _pack_mod = import_module("shardbox-pack")
 pack = _pack_mod.pack
+estimate_compressed_size = _pack_mod.estimate_compressed_size
+write_disks_into_index = _pack_mod.write_disks_into_index
 
 
 def _ext_from_path(path: str) -> str:
@@ -44,20 +49,33 @@ def main():
         "--dry-run", action="store_true",
         help="Show what would change without writing any files",
     )
+    parser.add_argument(
+        "--save-seed", action="store_true",
+        help=f"Also accumulate the updated ratios into the checked-in seed ({SEED_RATIO_TABLE.name} at repo root)",
+    )
     args = parser.parse_args()
 
     workspace: Path = args.workspace.resolve()
     index_path = workspace / INDEX_FILENAME
     ratio_path = workspace / RATIO_TABLE_FILENAME
-    plan_path = workspace / DISK_PLAN_FILENAME
 
-    for path in [index_path, ratio_path, plan_path]:
-        if not path.exists():
-            print(f"ERROR: {path} not found.", file=sys.stderr)
-            sys.exit(1)
+    if not index_path.exists():
+        print(f"ERROR: {index_path} not found.", file=sys.stderr)
+        sys.exit(1)
 
-    old_ratio_table = read_json(ratio_path)
-    plan = read_json(plan_path)
+    old_ratio_table, ratio_src = load_ratio_table(ratio_path, SEED_RATIO_TABLE)
+    print(f"Starting ratios from: {ratio_src}")
+
+    # Per-disc estimate (from the index's current disc assignment + old ratios),
+    # used only to show estimated-vs-actual per disc.
+    est_by_disk: dict[int, int] = {}
+    ext_bytes_by_disk: dict[int, dict[str, int]] = defaultdict(lambda: defaultdict(int))
+    for e in read_index_entries(index_path):
+        if e.disk is not None:
+            ext_bytes_by_disk[e.disk][e.ext] += e.size
+    for disk_num, ext_bytes in ext_bytes_by_disk.items():
+        est_by_disk[disk_num] = estimate_compressed_size(ext_bytes, old_ratio_table)
+    num_disks = len(est_by_disk)
 
     # Find all archives in workspace
     archives = sorted(workspace.glob("disk_*.7z"))
@@ -71,9 +89,6 @@ def main():
     ext_original: dict[str, int] = defaultdict(int)
     ext_packed: dict[str, int] = defaultdict(int)
 
-    # Build a lookup from disk number to plan entry for estimate comparison
-    plan_by_num = {d["disk_number"]: d for d in plan}
-
     for archive_path in archives:
         # Extract disk number from filename
         stem = archive_path.stem  # e.g. "disk_0003"
@@ -86,14 +101,13 @@ def main():
         actual_size = archive_path.stat().st_size
         actual_gb = actual_size / 1000**3
 
-        plan_entry = plan_by_num.get(disk_num)
-        if plan_entry:
-            est_gb = plan_entry["estimated_bytes"] / 1000**3
-            delta_pct = ((actual_size - plan_entry["estimated_bytes"]) / plan_entry["estimated_bytes"] * 100
-                         if plan_entry["estimated_bytes"] > 0 else 0)
+        est_bytes = est_by_disk.get(disk_num)
+        if est_bytes:
+            est_gb = est_bytes / 1000**3
+            delta_pct = (actual_size - est_bytes) / est_bytes * 100
             est_str = f"estimated {est_gb:.2f} GB ({delta_pct:+.0f}%)"
         else:
-            est_str = "no plan entry"
+            est_str = "no estimate"
 
         print(f"  Disk {disk_num}: {actual_gb:.2f} GB actual, {est_str}")
         print(f"    Reading archive contents...")
@@ -155,7 +169,7 @@ def main():
         print("\n--dry-run: no files written.")
         print("\nRe-running bin packing with updated ratios (preview)...")
         new_plan = pack(index_path, new_ratio_table, args.target_size)
-        print(f"\nNew disk plan would have {len(new_plan)} disks (currently {len(plan)})\n")
+        print(f"\nNew plan would have {len(new_plan)} disks (currently {num_disks})\n")
         print(f"{'Disk':>6} {'Dirs':>6} {'Est. Size':>12}")
         print("-" * 28)
         for disk in new_plan:
@@ -169,11 +183,18 @@ def main():
     write_json(ratio_path, new_ratio_table)
     print(f"\nWrote updated {ratio_path}")
 
+    if args.save_seed:
+        seed_base = read_json(SEED_RATIO_TABLE) if SEED_RATIO_TABLE.exists() else {}
+        merged_seed = merge_ratio_tables(seed_base, new_ratio_table)
+        write_json(SEED_RATIO_TABLE, merged_seed)
+        print(f"Accumulated into seed (check this in): {SEED_RATIO_TABLE}")
+
     print(f"\nRe-running bin packing with updated ratios...")
     new_plan = pack(index_path, new_ratio_table, args.target_size)
-    write_json(plan_path, new_plan)
+    # Re-stamp disc numbers into the index (the single source of truth).
+    write_disks_into_index(index_path, new_plan)
 
-    print(f"\nNew disk plan: {len(new_plan)} disks (was {len(plan)})\n")
+    print(f"\nNew plan: {len(new_plan)} disks (was {num_disks})\n")
     print(f"{'Disk':>6} {'Dirs':>6} {'Est. Size':>12}")
     print("-" * 28)
     for disk in new_plan:
@@ -183,8 +204,8 @@ def main():
     total_est = sum(d["estimated_bytes"] for d in new_plan)
     print("-" * 28)
     print(f"{'Total':<6} {'':>6} {total_est / 1000**3:>11.2f} GB")
-    print(f"\nWrote updated {plan_path}")
-    print(f"\nRun shardbox-archive to compress with the new plan.")
+    print(f"\nRe-stamped disc numbers into {index_path}")
+    print(f"\nRun shardbox-archive to compress with the new assignment.")
 
 
 if __name__ == "__main__":

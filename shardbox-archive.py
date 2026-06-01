@@ -1,33 +1,37 @@
-"""shardbox-archive: Compress each disk's files into standalone .7z archives."""
+"""shardbox-archive: Compress each disk's files into standalone .7z archives.
+
+Disc assignment lives in the index (each entry's `disk` field), written by
+shardbox-pack. This script groups the index by disc and compresses each group;
+there is no separate plan file.
+"""
 
 import argparse
 import subprocess
 import sys
 import tempfile
+from collections import defaultdict
+from importlib import import_module
 from pathlib import Path
 
 from config import (
-    DEFAULT_HARD_LIMIT, DISK_PLAN_FILENAME, INDEX_FILENAME,
+    DEFAULT_HARD_LIMIT, INDEX_FILENAME, RATIO_TABLE_FILENAME,
     SEVEN_ZIP_CMD, SEVEN_ZIP_ARGS,
 )
-from models import read_json
+from models import read_index_entries, read_json
 
-
-def _is_split_parent(path: str, all_plan_paths: set[str]) -> bool:
-    """True if any other plan path is a child of this directory path."""
-    prefix = path + "/"
-    return any(p.startswith(prefix) for p in all_plan_paths)
+# estimate_compressed_size lives in the pack script (hyphenated module name).
+estimate_compressed_size = import_module("shardbox-pack").estimate_compressed_size
 
 
 def main():
     parser = argparse.ArgumentParser(
         prog="shardbox-archive",
-        description="Compress each disk plan entry into a standalone .7z archive",
+        description="Compress each disc's files (per the index) into a standalone .7z archive",
     )
     parser.add_argument("--data", "-d", required=True, type=Path,
                         help="Source directory to be archived")
     parser.add_argument("--workspace", "-w", required=True, type=Path,
-                        help="Working directory for plans, indexes, and output archives")
+                        help="Working directory for the index and output archives")
     parser.add_argument(
         "--hard-limit", type=int, default=DEFAULT_HARD_LIMIT,
         help=f"Maximum archive size in bytes (default: {DEFAULT_HARD_LIMIT / 1000**3:.0f} GB)",
@@ -42,29 +46,35 @@ def main():
     workspace: Path = args.workspace.resolve()
     hard_limit: int = args.hard_limit
 
-    plan_path = workspace / DISK_PLAN_FILENAME
     index_path = workspace / INDEX_FILENAME
+    ratio_path = workspace / RATIO_TABLE_FILENAME
 
-    if not plan_path.exists():
-        print(f"ERROR: {plan_path} not found. Run shardbox-pack first.", file=sys.stderr)
-        sys.exit(1)
     if not index_path.exists():
         print(f"ERROR: {index_path} not found. Run shardbox-scan first.", file=sys.stderr)
         sys.exit(1)
 
-    plan = read_json(plan_path)
+    entries = list(read_index_entries(index_path))
+    if not entries:
+        print(f"ERROR: index is empty: {index_path}", file=sys.stderr)
+        sys.exit(1)
+    if any(e.disk is None for e in entries):
+        n = sum(1 for e in entries if e.disk is None)
+        print(f"ERROR: {n} index entr(ies) have no disc assignment. "
+              f"Run shardbox-pack first.", file=sys.stderr)
+        sys.exit(1)
+
+    ratio_table = read_json(ratio_path) if ratio_path.exists() else {}
+
+    # Group the index by disc: each disc gets the explicit list of file paths it
+    # holds, plus per-extension byte totals for the size estimate.
+    paths_by_disk: dict[int, list[str]] = defaultdict(list)
+    ext_bytes_by_disk: dict[int, dict[str, int]] = defaultdict(lambda: defaultdict(int))
+    for e in entries:
+        paths_by_disk[e.disk].append(e.path)
+        ext_bytes_by_disk[e.disk][e.ext] += e.size
+    disks = sorted(paths_by_disk)
+
     resume: bool = args.resume
-
-    # Build set of ALL paths across the entire plan so we can detect split
-    # directories.  When _split_recursive splits "Video" into subdirectories,
-    # the plan contains "Video" (loose files only) AND "Video/NN" etc.
-    # We must NOT pass the bare "Video" directory to 7z because it would
-    # recursively include subdirectories that belong on other disks.
-    all_plan_paths: set[str] = set()
-    for d in plan:
-        for p in d["paths"]:
-            all_plan_paths.add(p)
-
     if resume:
         print("Resuming: existing archives will be kept.")
     else:
@@ -78,13 +88,12 @@ def main():
     succeeded = []
     skipped = []
 
-    for disk in plan:
-        disk_num = disk["disk_number"]
-        paths = disk["paths"]
+    for disk_num in disks:
+        paths = paths_by_disk[disk_num]
         archive_name = f"disk_{disk_num:04d}.7z"
         archive_path = workspace / archive_name
 
-        print(f"\n--- Disk {disk_num}: {archive_name} ({len(paths)} directories) ---")
+        print(f"\n--- Disk {disk_num}: {archive_name} ({len(paths)} files) ---")
 
         if resume and archive_path.exists():
             actual_gb = archive_path.stat().st_size / 1000**3
@@ -92,52 +101,19 @@ def main():
             skipped.append({"disk": disk_num, "actual_bytes": archive_path.stat().st_size})
             continue
 
-        # Build relative paths so archives store paths relative to source root.
-        # Running 7z with cwd=source ensures "Photos/img.jpg" not "D:\takeout\Photos\img.jpg".
-        # Extracting all archives into one directory reconstructs the original tree.
-        rel_paths = []
-        for p in paths:
-            if p == "":
-                # Root-level loose files — add each one by name
-                for child in data.iterdir():
-                    if child.is_file():
-                        rel_paths.append(child.name)
-            else:
-                full = data / p
-                if not full.exists():
-                    print(f"  WARNING: path does not exist: {full}", file=sys.stderr)
-                    continue
-                if full.is_file():
-                    rel_paths.append(p)
-                elif _is_split_parent(p, all_plan_paths):
-                    # This directory was split — only include its direct files,
-                    # NOT subdirectories (those are on other disks).
-                    direct_files = [
-                        p + "/" + child.name
-                        for child in full.iterdir()
-                        if child.is_file()
-                    ]
-                    if direct_files:
-                        print(f"  Split dir {p}: {len(direct_files)} loose files only")
-                    rel_paths.extend(direct_files)
-                else:
-                    rel_paths.append(p)
-
-        if not rel_paths:
-            print(f"  WARNING: no valid paths for disk {disk_num}, skipping")
-            continue
-
-        # Compress with cwd=data so paths are stored relative to data root.
-        # Use a list file (@file) to avoid Windows command-line length limits.
+        # Compress with cwd=data so paths are stored relative to the source root
+        # ("Photos/img.jpg", not an absolute path). Extracting all archives into
+        # one directory reconstructs the original tree. Use a list file (@file)
+        # to avoid command-line length limits — one source file path per line.
         with tempfile.NamedTemporaryFile(
             mode="w", suffix=".txt", delete=False, encoding="utf-8"
         ) as lf:
-            lf.write("\n".join(rel_paths))
+            lf.write("\n".join(paths))
             list_file = lf.name
 
         cmd = [SEVEN_ZIP_CMD, "a"] + SEVEN_ZIP_ARGS + [str(archive_path), f"@{list_file}"]
 
-        print(f"  Compressing {len(rel_paths)} paths...")
+        print(f"  Compressing {len(paths)} files...")
         try:
             result = subprocess.run(cmd, stderr=subprocess.PIPE, text=True, cwd=str(data))
         finally:
@@ -148,7 +124,8 @@ def main():
             failed.append({"disk": disk_num, "error": "7z returned non-zero"})
             continue
 
-        # Add master index at archive root — run from workspace dir so it's stored as "index.jsonl"
+        # Add the master index at archive root so any single disc locates the
+        # whole set — run from workspace so it's stored as "index.jsonl".
         idx_cmd = [SEVEN_ZIP_CMD, "a", str(archive_path), INDEX_FILENAME]
         idx_result = subprocess.run(idx_cmd, capture_output=True, text=True, cwd=str(workspace))
         if idx_result.returncode != 0:
@@ -156,24 +133,25 @@ def main():
 
         actual_size = archive_path.stat().st_size
         actual_gb = actual_size / 1000**3
-        est_gb = disk["estimated_bytes"] / 1000**3
+        est_bytes = estimate_compressed_size(ext_bytes_by_disk[disk_num], ratio_table) if ratio_table else 0
+        est_gb = est_bytes / 1000**3
 
         if actual_size > hard_limit:
             limit_gb = hard_limit / 1000**3
             print(f"  FAILED: {actual_gb:.2f} GB exceeds hard limit of {limit_gb:.2f} GB")
-            print(f"  Estimated was {est_gb:.2f} GB")
-            print(f"  Paths: {paths}")
+            if est_bytes:
+                print(f"  Estimated was {est_gb:.2f} GB")
             failed.append({
                 "disk": disk_num,
                 "actual_bytes": actual_size,
-                "estimated_bytes": disk["estimated_bytes"],
-                "paths": paths,
+                "estimated_bytes": est_bytes,
                 "error": "over hard limit",
             })
             print("  Stopping early — no point compressing further disks.")
             break
         else:
-            print(f"  OK: {actual_gb:.2f} GB (estimated {est_gb:.2f} GB)")
+            est_str = f" (estimated {est_gb:.2f} GB)" if est_bytes else ""
+            print(f"  OK: {actual_gb:.2f} GB{est_str}")
             succeeded.append({"disk": disk_num, "actual_bytes": actual_size})
 
     print(f"\n{'=' * 50}")

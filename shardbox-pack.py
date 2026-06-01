@@ -7,9 +7,12 @@ from pathlib import Path
 
 from config import (
     DEFAULT_RATIO, DEFAULT_TARGET_SIZE,
-    INDEX_FILENAME, RATIO_TABLE_FILENAME, DISK_PLAN_FILENAME,
+    INDEX_FILENAME, RATIO_TABLE_FILENAME, SEED_RATIO_TABLE,
 )
-from models import read_index_entries, read_json, write_json
+from models import (
+    disk_map_from_plan, load_ratio_table, read_index_entries, read_index_header,
+    resolve_disk, write_index,
+)
 
 
 def estimate_compressed_size(total_bytes_by_ext: dict[str, int], ratio_table: dict) -> int:
@@ -183,6 +186,25 @@ def pack(index_path: Path, ratio_table: dict, target_size: int) -> list[dict]:
     return plan
 
 
+def write_disks_into_index(index_path: Path, plan: list[dict]) -> int:
+    """Stamp each index entry with its disc number from the plan, in place.
+
+    The index becomes the single source of truth for where every file lives.
+    Returns the number of files that could not be mapped to a disc.
+    """
+    prefix_to_disk = disk_map_from_plan(plan)
+    header = read_index_header(index_path)
+    # Materialize first — we're rewriting the same file we're reading.
+    entries = list(read_index_entries(index_path))
+    unmapped = 0
+    for e in entries:
+        e.disk = resolve_disk(e.path, prefix_to_disk)
+        if e.disk is None:
+            unmapped += 1
+    write_index(index_path, header, iter(entries))
+    return unmapped
+
+
 def main():
     parser = argparse.ArgumentParser(
         prog="shardbox-pack",
@@ -203,15 +225,19 @@ def main():
     if not index_path.exists():
         print(f"ERROR: {index_path} not found. Run shardbox-scan first.", file=sys.stderr)
         sys.exit(1)
-    if not ratio_path.exists():
-        print(f"ERROR: {ratio_path} not found. Run shardbox-estimate first.", file=sys.stderr)
-        sys.exit(1)
 
-    ratio_table = read_json(ratio_path)
+    # Compression ratios: prefer the workspace's own table, then the checked-in
+    # seed, then built-in defaults — so estimate is optional.
+    ratio_table, ratio_src = load_ratio_table(ratio_path, SEED_RATIO_TABLE)
+    print(f"Compression ratios from: {ratio_src}")
+    if ratio_src == "built-in defaults":
+        print(f"  (no ratio table found; using {DEFAULT_RATIO} for every extension. "
+              f"Run shardbox-estimate for better packing.)")
+
     plan = pack(index_path, ratio_table, args.target_size)
 
-    plan_path = workspace / DISK_PLAN_FILENAME
-    write_json(plan_path, plan)
+    # Stamp disc numbers into the index — the single source of truth.
+    unmapped = write_disks_into_index(index_path, plan)
 
     print(f"Disk plan: {len(plan)} disks\n")
     print(f"{'Disk':>6} {'Dirs':>6} {'Est. Size':>12}")
@@ -223,7 +249,9 @@ def main():
     total_est = sum(d["estimated_bytes"] for d in plan)
     print("-" * 28)
     print(f"{'Total':<6} {'':>6} {total_est / 1000**3:>11.2f} GB")
-    print(f"\nWrote {plan_path}")
+    if unmapped:
+        print(f"\nWARNING: {unmapped} file(s) could not be assigned to a disc.")
+    print(f"\nStamped disc numbers into {index_path}")
 
 
 if __name__ == "__main__":

@@ -8,15 +8,21 @@ from dataclasses import dataclass, asdict
 from pathlib import Path
 from typing import Iterator
 
-from config import SEVEN_ZIP_CMD
+from config import DEFAULT_RATIO, SEVEN_ZIP_CMD
 
 
 @dataclass
 class FileEntry:
-    """A single file in the source tree."""
+    """A single file in the source tree.
+
+    `disk` is the disc number this file is archived on. It is None after `scan`
+    (before packing decides) and an int after `pack` assigns it. The index is
+    the single source of truth for where every file lives — no separate plan.
+    """
     path: str   # relative path from source root, forward slashes
     size: int   # bytes
     ext: str    # lowercased extension including dot, or ""
+    disk: int | None = None  # disc number, filled in by pack
 
 
 @dataclass
@@ -100,6 +106,66 @@ def read_json(src: Path) -> object:
     """Read a JSON file."""
     with open(src, "r", encoding="utf-8") as f:
         return json.load(f)
+
+
+# --- Ratio table (per-extension compression ratios) ---
+
+def merge_ratio_tables(base: dict, new: dict) -> dict:
+    """Overlay `new` ratios onto `base` and return a fresh dict.
+
+    `new` wins per extension; extensions only in `base` are kept, so the table
+    accumulates coverage across runs rather than losing what it already knew.
+    """
+    merged = dict(base)
+    merged.update(new)
+    merged.setdefault("_default", DEFAULT_RATIO)
+    return merged
+
+
+def load_ratio_table(workspace_ratio: Path, seed: Path | None = None) -> tuple[dict, str]:
+    """Load compression ratios, preferring the workspace copy, then the seed.
+
+    Returns (table, source_description). Falls back to built-in defaults (an
+    empty table that resolves every extension to DEFAULT_RATIO) so callers never
+    need to require a ratio table to exist.
+    """
+    if workspace_ratio.exists():
+        return read_json(workspace_ratio), str(workspace_ratio)
+    if seed is not None and seed.exists():
+        return read_json(seed), f"{seed} (seed)"
+    return {"_default": DEFAULT_RATIO}, "built-in defaults"
+
+
+# --- Disk assignment (path -> disc number) ---
+
+def disk_map_from_plan(plan: list[dict]) -> dict[str, int]:
+    """Build a {path_prefix: disk_number} map from a bin-packing plan.
+
+    Plan entries look like {"disk_number": int, "paths": [str, ...]}, where each
+    path is a directory (or, for a split directory, an individual file).
+    """
+    mapping: dict[str, int] = {}
+    for disk in plan:
+        for p in disk["paths"]:
+            mapping[p] = disk["disk_number"]
+    return mapping
+
+
+def resolve_disk(path: str, prefix_to_disk: dict[str, int]) -> int | None:
+    """Find the disc for a file by longest-prefix match (full path first).
+
+    Checking the full path first handles split-by-file plan entries where the
+    plan key is the file itself; shorter prefixes handle the normal
+    directory-level assignment. Root-level loose files match the "" prefix.
+    """
+    parts = path.split("/")
+    for depth in range(len(parts), 0, -1):
+        prefix = "/".join(parts[:depth])
+        if prefix in prefix_to_disk:
+            return prefix_to_disk[prefix]
+    if "" in prefix_to_disk:
+        return prefix_to_disk[""]
+    return None
 
 
 def list_archive_contents(archive_path: Path) -> list[dict]:
